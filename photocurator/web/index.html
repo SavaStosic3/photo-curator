@@ -26,7 +26,7 @@
     <button id="stop" class="btn" hidden>Stop</button>
   </div>
   <form id="searchForm" class="search" role="search">
-    <input id="q" type="search" placeholder="Search: sunset, dog, beach…" aria-label="Search photos by words" spellcheck="false">
+    <input id="q" type="search" placeholder="Search: dog, beach…" aria-label="Search photos by words" spellcheck="false">
   </form>
   <div class="bar-end">
     <span id="device" class="device" title="Where the analysis runs"></span>
@@ -47,8 +47,10 @@
   <main id="main" class="main" tabindex="-1"></main>
 </div>
 
+<div id="scrim" class="scrim" hidden></div>
+
 <!-- Settings drawer -->
-<aside id="settings" class="drawer" hidden aria-label="Settings">
+<aside id="settings" class="drawer" hidden role="dialog" aria-label="Settings">
   <div class="drawer-head"><h2>Settings</h2><button class="btn ghost" data-close>Close</button></div>
   <div class="drawer-body">
     <h3>Folders</h3>
@@ -60,8 +62,8 @@
     <h3>How strict</h3>
     <fieldset class="choice" id="delStrict"><legend>Deleting</legend></fieldset>
     <fieldset class="choice" id="prtStrict"><legend>Printing</legend></fieldset>
-    <label class="check"><input id="dupOn" type="checkbox"> Find near-duplicates
-      <small>Weaker shots of the same moment go on the Delete list, and of several similar print picks only the best is kept. Turn off to keep every shot.</small></label>
+    <label class="check"><input id="dupOn" type="checkbox"><span>Find near-duplicates
+      <small>Weaker shots of the same moment go on the Delete list, and of several similar print picks only the best is kept. Turn off to keep every shot.</small></span></label>
 
     <h3>Prints</h3>
     <div class="nums">
@@ -94,14 +96,17 @@
 </aside>
 
 <!-- Delete helper -->
-<aside id="helper" class="drawer" hidden aria-label="Delete helper">
+<aside id="helper" class="drawer" hidden role="dialog" aria-label="Delete helper">
   <div class="drawer-head"><h2>Delete helper</h2><button class="btn ghost" data-close>Close</button></div>
   <div class="drawer-body" id="helperBody"></div>
 </aside>
 
 <!-- Lightbox -->
-<div id="lightbox" class="lightbox" hidden>
-  <div class="lb-img"><img id="lbImg" alt="">
+<div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="Photo">
+  <div class="lb-img">
+    <button class="lb-nav prev" id="lbPrev" aria-label="Previous"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button class="lb-nav next" id="lbNext" aria-label="Next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    <img id="lbImg" alt="">
     <div id="lbCrop" class="cropwrap" hidden><div class="crop"></div></div>
     <video id="lbVid" controls playsinline preload="metadata" hidden></video>
     <p id="vidErr" class="viderr" hidden>This browser can't play this video. Press <b>Show file</b> to play it in your own video player.</p></div>
