@@ -29,7 +29,7 @@ function fmtBytes(b) {
   b = b || 0;
   if (b >= 1e9) return `${(b / 1e9).toFixed(1)} GB`;
   if (b >= 1e6) return `${Math.round(b / 1e6)} MB`;
-  return b ? `${Math.max(1, Math.round(b / 1e3))} KB` : "0";
+  return b ? `${Math.max(1, Math.round(b / 1e3))} KB` : "0 MB";
 }
 function fmtDur(s) {
   if (s == null) return "?";
@@ -44,6 +44,7 @@ const openTitle = (it) => (it.gp ? "Open it in Google Photos" : it.origin === "g
 const openKeyHint = () => `<kbd>O</kbd> open`;
 const trashName = () => S.state?.trash_name || "Trash";
 const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const withYear = (when, year) => !year ? when : when.includes(",") ? when.replace(",", ` ${year},`) : `${when} ${year}`;
 
 function toast(msg, ms = 3200) {
   const t = $("#toast");
@@ -65,6 +66,7 @@ async function loadState() {
   $("#run").textContent = S.year ? `Run ${S.year}` : "Run";
   $("#run").disabled = !S.year;
   $("#runAll").hidden = years.length < 2;
+  document.body.classList.toggle("noyears", !years.length);
   showDevice(S.state.job);
 }
 
@@ -157,20 +159,20 @@ function renderRail() {
   const ready = { gp_ready: sum("gp_ready"), files_ready: sum("files_ready"), apple_ready: sum("apple_ready"), icloud_ready: sum("icloud_ready"), nolink: sum("nolink") };
   const anyReady = ready.gp_ready + ready.files_ready + ready.apple_ready + ready.nolink;
   const special = (flag) => flag && !S.search && !S.progress;
+  const anySorted = yd.months.some(isSorted);
   rail.innerHTML = `
-    <h4>${S.year}</h4>
-    <div class="legend"><span class="d">delete</span><span class="p">print</span></div>
+    <div class="railhead"><h4>${S.year}</h4><div class="legend"><span class="d">delete</span><span class="p">print</span></div></div>
     ${months}
     <button class="month" data-best aria-current="${special(S.best)}"><span class="mn">Best of ${S.year}</span><span class="ct"><span class="p">${yd.best.length}</span></span></button>
     <button class="month" data-travel aria-current="${special(S.travel)}"><span class="mn">Travel</span><span class="ct"><span class="${yd.places ? "" : "zero"}">${yd.places ?? ""}</span></span></button>
     <button class="month" data-videos aria-current="${special(S.videos)}" title="${vs.count} videos${vs.marked ? `, ${vs.marked} marked to delete` : ""}"><span class="mn">Videos</span><span class="ct">${vs.marked ? `<span class="d">${vs.marked}</span>` : ""}<span class="zero">${vs.count || ""}</span></span></button>
-    <div class="sep"></div>
+    ${anySorted ? `<div class="sep"></div>
     <div class="helperbox">
       ${anyReady ? `<p><span class="big">${anyReady.toLocaleString()}</span> confirmed ${vs.confirmed ? (anyReady === 1 ? "item is" : "photos and videos are") : (anyReady === 1 ? "photo is" : "photos are")} ready to delete.</p>
                  <p class="muted small">${routeSummary(ready)}</p><button class="btn primary" data-helper>Open the delete helper</button>`
               : `<p>Check a month's Delete list and confirm it. Nothing is deleted until you confirm a list and start the deleting yourself.</p>
-                 ${yd.has_google ? `<button class="btn" data-helper>Open delete helper</button>` : ""}`}
-    </div>`;
+                 ${yd.has_google ? `<button class="btn" data-helper>Open the delete helper</button>` : ""}`}
+    </div>` : ""}`;
 }
 
 function libraryPlaceholder() {
@@ -225,11 +227,13 @@ function renderWelcome() {
 
 function renderNotRun() {
   const y = S.state.years.find((x) => x.year === S.year);
-  $("#main").innerHTML = `<div class="empty"><b>${S.year} hasn't been sorted yet.</b><br>
-    ${y && y.count === 1 ? "1 photo is" : `${y ? y.count.toLocaleString() : 0} photos are`} waiting. Press <b>Run ${S.year}</b> at the top to start.
-    ${cpuNotice()}
-    <br><button class="btn primary" id="runYear">Run ${S.year}</button>
-    <br><br><button class="link" id="goWelcome">Change the photos folder or scan again</button></div>`;
+  const n = y ? y.count : 0;
+  $("#main").innerHTML = `<div class="empty hero"><b>${S.year} hasn't been sorted yet</b>
+    <p>${plural(n, "photo is", "photos are")} waiting. Sorting looks at each photo once; after that, changing the settings re-sorts in seconds.
+    Nothing is deleted: you check each month's lists and decide.</p>
+    <div class="row center"><button class="btn primary" id="runYear">Run ${S.year}</button>${S.state.years.length > 1 ? `<button class="btn" id="runAllYears">Run all years</button>` : ""}</div>
+    <p><button class="link" id="goWelcome">Change the photos folder or scan again</button></p></div>
+    ${cpuNotice()}`;
 }
 
 const MARK_DELETE = `<svg class="mark" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
@@ -304,7 +308,7 @@ function cardHTML(it, i) {
   if (view === "group") sizes = `<div class="sizes">Aesthetic ${it.aes ?? "?"} · sharpness ${it.sharp ?? "?"} · ${it.mp} MP</div>`;
   const doneBtn = view === "delete" ? `<button class="btn ${it.done ? "done-on" : ""}" data-done="${it.kh}" title="Tick once you've deleted it">${it.done ? doneLabel(it) : "Mark deleted"}</button>` : "";
   const likeBtn = look === "print" || view === "search" ? `<button class="btn" data-like="${it.kh}" title="Photos that look like this one, from every year">More like this</button>` : "";
-  const when = esc(it.when) + (view === "search" && it.year ? " " + it.year : "");
+  const when = esc(view === "search" ? withYear(it.when, it.year) : it.when);
   return `<article class="${cls.join(" ")}" data-i="${i}">
     <button class="shot" data-open="${i}" aria-label="Look closer at ${esc(it.name)}"><img loading="lazy" src="/thumb/${it.kh}" alt="">${mark}</button>
     <div class="cap"><div class="nm" title="${esc(it.name)}">${esc(it.name)}${view === "delete" && !it.done && !it.confirmed && monthHasConfirmed() ? `<span class="newtag">not confirmed</span>` : ""}</div><div class="when">${when}${it.place ? ", " + esc(it.place) : ""}</div></div>
@@ -352,7 +356,7 @@ function renderMonth() {
       ${S.lastOpened.length ? `<button class="btn" id="markOpened">Mark those ${S.lastOpened.length} deleted</button>` : ""}
       <label class="check" style="margin:0"><input type="checkbox" id="hideDone" ${S.hideDone ? "checked" : ""}> Hide deleted</label>
       <span class="grow"></span><span class="note">${m.deleted} of ${m.delete} deleted</span>`;
-  } else if (S.view === "print") {
+  } else if (S.view === "print" && S.items.length) {
     tools = `<button class="btn" data-folder="print">Open Print folder</button>
       <span class="note">Full-resolution copies, ready for a print lab.</span>`;
   }
@@ -424,7 +428,7 @@ function videoCard(it, i) {
 const QBV = (kh, d, label, cls, on) => `<button class="btn ${cls} ${on ? "on" : ""}" data-vq="${d}" data-kh="${kh}">${label}</button>`;
 
 function renderVideos() {
-  if (!S.vData) { $("#main").innerHTML = `<div class="empty">Loading videos…</div>`; return; }
+  if (!S.vData) { $("#main").innerHTML = `<div class="empty loading">Loading videos…</div>`; return; }
   const s = S.vData.summary;
   S.items = videoList();
   const short = S.vData.items.filter((x) => x.duration != null && x.duration < 5).length;
@@ -456,7 +460,7 @@ function renderVideos() {
   const empty = { all: s.scanned ? `No videos from ${S.year}.` : "", big: "No videos.", short: "No clips under 5 seconds.", marked: "Nothing marked yet. Press Delete on a video to put it here." }[S.vFilter];
   $("#main").innerHTML = `
     <div class="mhead"><h1>Videos ${S.year}</h1>
-      <div class="meta"><span>${s.count} videos, ${fmtBytes(s.bytes)}</span>${s.deleted ? `<span style="color:var(--ok)">${s.deleted} deleted (${fmtBytes(s.deleted_bytes)})</span>` : ""}</div></div>
+      <div class="meta"><span>${plural(s.count, "video", "videos")}${s.bytes ? `, ${fmtBytes(s.bytes)}` : ""}</span>${s.deleted ? `<span style="color:var(--ok)">${s.deleted} deleted (${fmtBytes(s.deleted_bytes)})</span>` : ""}</div></div>
     ${banner}
     <div class="tabs" role="tablist">${tab("all", "All", s.count)}${tab("big", "Biggest first", s.count)}${tab("short", "Under 5 seconds", short)}${tab("marked", "To delete", s.marked + s.deleted)}</div>
     ${confirmBar}
@@ -546,7 +550,7 @@ function cellState(m) {
 }
 
 function renderProgress() {
-  if (!S.ov) { $("#main").innerHTML = `<div class="empty">Loading…</div>`; return; }
+  if (!S.ov) { $("#main").innerHTML = `<div class="empty loading">Loading…</div>`; return; }
   const ys = S.ov.years;
   let freed = 0, freedN = 0, ready = 0, check = 0, vMarked = 0;
   ys.forEach((y) => {
@@ -574,9 +578,9 @@ function renderProgress() {
   $("#main").innerHTML = `<div class="progresspage">
     <div class="mhead"><h1>Progress</h1><div class="meta"><span>Every year, month by month. Sizes show how much space each Delete list frees.</span></div></div>
     <div class="tiles">
-      <div class="tile ok"><b>${fmtBytes(freed)}</b><span>freed so far (${freedN.toLocaleString()} photos and videos)</span></div>
+      <div class="tile ok"><b>${fmtBytes(freed)}</b><span>freed so far (${plural(freedN, "photo or video", "photos and videos")})</span></div>
       <div class="tile ready"><b>${fmtBytes(ready)}</b><span>confirmed, waiting for the delete helper</span></div>
-      <div class="tile check"><b>${fmtBytes(check)}</b><span>on Delete lists you haven't confirmed yet</span></div>
+      <div class="tile tocheck"><b>${fmtBytes(check)}</b><span>on Delete lists you haven't confirmed yet</span></div>
       <div class="tile"><b>${fmtBytes(vMarked)}</b><span>videos marked, not confirmed yet</span></div>
     </div>
     <div class="pscroll"><table class="ptable"><tr><th></th>${head}<th>Videos</th><th></th></tr>${rows}</table></div>
@@ -936,6 +940,11 @@ function stopVideo() {
   v.pause(); v.removeAttribute("src"); v.removeAttribute("poster"); v.load(); v.dataset.kh = "";
 }
 
+function lbArrows(i) {
+  $("#lbPrev").disabled = i <= 0;
+  $("#lbNext").disabled = i >= S.items.length - 1;
+}
+
 function openVideoLightbox(it, i) {
   $("#lbImg").hidden = true; $("#lbCrop").hidden = true;
   const v = $("#lbVid");
@@ -964,6 +973,7 @@ function openLightbox(i) {
   const it = S.items[i];
   if (!it) return closeLightbox();
   $("#lightbox").hidden = false;
+  lbArrows(i);
   if (it.kind === "video") return openVideoLightbox(it, i);
   stopVideo(); $("#lbVid").hidden = true; $("#vidErr").hidden = true;
   const img = $("#lbImg");
@@ -974,7 +984,7 @@ function openLightbox(i) {
   if (img.complete) requestAnimationFrame(drawCrop);
   const view = S.place ? "travel" : S.group ? "group" : S.search ? "search" : S.best ? "print" : S.view;
   const rows = [
-    ["When", it.when + (S.search && it.year ? " " + it.year : "") + (it.place ? ", " + it.place : "")],
+    ["When", (S.search ? withYear(it.when, it.year) : it.when) + (it.place ? ", " + it.place : "")],
     ["Looks like", it.cat], ["Aesthetic", it.aes != null ? `${it.aes} / 10` : ""], ["Sharpness", it.sharp],
     ["Size", `${it.mp} MP`], ["Prints well up to", it.sizes?.wall], ["Sharp up close to", it.sizes?.sharp],
     ["No-crop sizes", (it.sizes?.nocrop || []).join(", ")],
@@ -1255,6 +1265,9 @@ function bind() {
         const dr = t.closest(".drawer");
         if (dr) { if (dr.id === "helper") closeHelper(); else dr.hidden = true; } else closeLightbox();
       }
+      else if (t.id === "lbPrev") { openLightbox(Math.max(S.lb - 1, 0)); }
+      else if (t.id === "lbNext") { openLightbox(Math.min(S.lb + 1, S.items.length - 1)); }
+      else if (t.id === "runAllYears") { $("#runAll").click(); }
       else if (t.dataset.q) { await quick(t.dataset.kh, t.dataset.q); }
       else if (t.dataset.vq) { await vquick(t.dataset.kh, t.dataset.vq); }
       else if (t.dataset.vdone) { const it = S.vData.items.find((x) => x.kh === t.dataset.vdone); await vdone(it.kh, !it.done); }
@@ -1418,8 +1431,34 @@ function bind() {
 }
 
 /* ------------------------------------------------------------------ start */
+function bindOverlays() {
+  /* Show the backdrop behind a side panel, move keyboard focus into a panel when it opens,
+     and give it back to whatever opened it when it closes. */
+  const panels = ["#settings", "#helper", "#lightbox"].map((sel) => $(sel));
+  let outside = null;
+  document.addEventListener("focusin", (e) => { if (panels.every((el) => !el.contains(e.target))) outside = e.target; });
+  const mo = new MutationObserver((changes) => {
+    $("#scrim").hidden = $("#settings").hidden && $("#helper").hidden;
+    for (const { target: el } of changes) {
+      if (!el.hidden && !el._open) {
+        el._open = true;
+        el._opener = outside;
+        requestAnimationFrame(() => { if (!el.contains(document.activeElement)) el.querySelector("[data-close]")?.focus(); });
+      } else if (el.hidden && el._open) {
+        el._open = false;
+        const back = el._opener; el._opener = null;
+        if (back && document.body.contains(back) && panels.every((p) => p.hidden || !p.contains(back))) back.focus({ preventScroll: true });
+      }
+    }
+  });
+  panels.forEach((el) => mo.observe(el, { attributes: true, attributeFilter: ["hidden"] }));
+  $("#scrim").addEventListener("click", () => { $("#settings").hidden = true; closeHelper(); });
+  $("#lightbox .lb-img").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeLightbox(); });
+}
+
 (async function init() {
   bind();
+  bindOverlays();
   try {
     await refresh();
     if (S.state.job.state === "running") poll();
