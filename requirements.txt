@@ -1,0 +1,17 @@
+# PyTorch (torch, torchvision) is installed by setup.bat / setup.command first, so each
+# computer gets the right build: NVIDIA (CUDA), Apple Silicon (MPS) or plain CPU.
+open_clip_torch>=2.24
+pillow>=10.3
+pillow-heif>=0.16
+opencv-python-headless>=4.9
+numpy>=1.26
+flask>=3.0
+# Moves confirmed local and iCloud files to the Recycle Bin / Trash (never deletes outright).
+send2trash>=1.8
+pyobjc-framework-Cocoa>=10; sys_platform == "darwin"
+# Google Photos delete helper: drives your own Chrome or Edge window (no extra browser download).
+playwright>=1.45
+
+# Optional, installed by the setup scripts when they can be:
+#   reverse_geocoder  place names and travel folders (works offline)
+#   rawpy             RAW camera files (.dng .cr2 .nef .arw ...) without a JPEG twin

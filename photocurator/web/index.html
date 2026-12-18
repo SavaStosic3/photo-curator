@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Curator</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect x=%273%27 y=%276%27 width=%2726%27 height=%2720%27 rx=%272%27 fill=%27%2320507b%27/%3E%3Cpath d=%27M6 22l7-8 5 6 3-3 5 5%27 stroke=%27%23fff%27 stroke-width=%272%27 fill=%27none%27/%3E%3C/svg%3E">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <filter id="wax"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="2.2"/></filter>
+  </defs>
+</svg>
+
+<header class="bar">
+  <div class="brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="6" width="26" height="20" rx="3"/><path d="M7 22l6-7 5 5 3-3 4 5"/><circle cx="22" cy="12" r="2.2"/></svg>Photo Curator</div>
+  <div class="bar-mid">
+    <label class="yearpick">Year
+      <select id="year"></select>
+    </label>
+    <button id="run" class="btn primary">Run</button>
+    <button id="runAll" class="btn" title="Every year in the photos folder, oldest first">Run all years</button>
+    <button id="stop" class="btn" hidden>Stop</button>
+  </div>
+  <form id="searchForm" class="search" role="search">
+    <input id="q" type="search" placeholder="Search: sunset, dog, beach…" aria-label="Search photos by words" spellcheck="false">
+  </form>
+  <div class="bar-end">
+    <span id="device" class="device" title="Where the analysis runs"></span>
+    <button id="openProgress" class="btn ghost">Progress</button>
+    <button id="openSettings" class="btn ghost">Settings</button>
+  </div>
+</header>
+
+<section id="progress" class="progress" hidden>
+  <div class="track"><div id="pfill" class="fill"></div></div>
+  <div class="pline"><span id="ptext"></span><span id="peta" class="eta"></span>
+    <button id="logToggle" class="link">Log</button></div>
+  <pre id="log" class="log" hidden></pre>
+</section>
+
+<div class="layout">
+  <nav class="rail" id="rail" aria-label="Months"></nav>
+  <main id="main" class="main" tabindex="-1"></main>
+</div>
+
+<!-- Settings drawer -->
+<aside id="settings" class="drawer" hidden aria-label="Settings">
+  <div class="drawer-head"><h2>Settings</h2><button class="btn ghost" data-close>Close</button></div>
+  <div class="drawer-body">
+    <h3>Folders</h3>
+    <label class="field">Photos folder <small>A Google Takeout, an iCloud download, a Mac Photos library or any folder of photos. Only read: nothing in it changes unless you move a confirmed list to the Recycle Bin / Trash.</small>
+      <span class="row"><input id="libDir" type="text" spellcheck="false"><button class="btn" data-browse="library">Browse…</button></span></label>
+    <label class="field">Output folder <small>Where the month folders, print copies and travel folders go.</small>
+      <span class="row"><input id="outDir" type="text" spellcheck="false"><button class="btn" data-browse="output">Browse…</button></span></label>
+
+    <h3>How strict</h3>
+    <fieldset class="choice" id="delStrict"><legend>Deleting</legend></fieldset>
+    <fieldset class="choice" id="prtStrict"><legend>Printing</legend></fieldset>
+    <label class="check"><input id="dupOn" type="checkbox"> Find near-duplicates
+      <small>Weaker shots of the same moment go on the Delete list, and of several similar print picks only the best is kept. Turn off to keep every shot.</small></label>
+
+    <h3>Prints</h3>
+    <div class="nums">
+      <label>Shortest long side for prints (px) <input id="minPx" type="number" min="0" max="20000" step="100"></label>
+    </div>
+    <p class="muted" style="margin-top:0">No monthly limits: every photo that qualifies is listed. Print and travel copies are always full resolution.</p>
+
+    <h3>Travel folders</h3>
+    <p class="muted" style="margin-top:0">Photos taken away from home get a folder per country, or per province or state when it's in your home country. Leave home empty to use the place where you took photos in the most different months.</p>
+    <div class="nums">
+      <label>Home province or state <input id="homeRegion" type="text" spellcheck="false"></label>
+      <label>Home country (2-letter code, e.g. US) <input id="homeCountry" type="text" maxlength="2" spellcheck="false"></label>
+      <label>Fewest photos for a place folder <input id="travelMin" type="number" min="1" max="500"></label>
+    </div>
+
+    <h3>Delete helper (Google Photos)</h3>
+    <label class="field">Browser it uses <small>A separate window with its own sign-in. Try Edge if Google won't let you sign in with Chrome.</small>
+      <select id="helperBrowser"><option value="auto">Chrome if installed, otherwise Edge</option><option value="chrome">Chrome</option><option value="edge">Edge</option></select></label>
+
+    <details class="adv"><summary>Fine-tune thresholds</summary>
+      <p class="muted">Leave empty to use the level chosen above. Sharpness: below "very blurry" counts as unusable; below "soft" is questionable.</p>
+      <div class="nums" id="advanced"></div>
+    </details>
+  </div>
+  <div class="drawer-foot">
+    <span class="muted foot-note"><span id="version"></span> <span id="saveNote"></span></span>
+    <button id="saveSettings" class="btn">Save</button>
+    <button id="applySettings" class="btn primary">Save and re-sort year</button>
+  </div>
+</aside>
+
+<!-- Delete helper -->
+<aside id="helper" class="drawer" hidden aria-label="Delete helper">
+  <div class="drawer-head"><h2>Delete helper</h2><button class="btn ghost" data-close>Close</button></div>
+  <div class="drawer-body" id="helperBody"></div>
+</aside>
+
+<!-- Lightbox -->
+<div id="lightbox" class="lightbox" hidden>
+  <div class="lb-img"><img id="lbImg" alt="">
+    <div id="lbCrop" class="cropwrap" hidden><div class="crop"></div></div>
+    <video id="lbVid" controls playsinline preload="metadata" hidden></video>
+    <p id="vidErr" class="viderr" hidden>This browser can't play this video. Press <b>Show file</b> to play it in your own video player.</p></div>
+  <div class="lb-side">
+    <div id="lbInfo"></div>
+    <div class="keys">
+      <p><kbd>←</kbd><kbd>→</kbd> previous / next</p>
+      <p><kbd>D</kbd> delete <kbd>P</kbd> print <kbd>L</kbd> leave alone</p>
+      <p><kbd>X</kbd> mark deleted <kbd>O</kbd> open</p>
+      <p><kbd>Esc</kbd> close</p>
+    </div>
+  </div>
+  <button class="lb-close btn ghost" data-close>Close</button>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
