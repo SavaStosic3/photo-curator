@@ -25,6 +25,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 # Bump when the analysis itself changes, so cached results are recomputed.
 ANALYSIS_VERSION = 1
 
+
 def plural(n: int, word: str, many: str | None = None) -> str:
     """plural(1, "photo") -> '1 photo'; plural(2000, "photo") -> '2,000 photos'."""
     return f"{n:,} {word if n == 1 else (many or word + 's')}"
@@ -109,33 +110,66 @@ def load_settings() -> dict:
     if SETTINGS_PATH.exists():
         try:
             saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-            if isinstance(saved, dict):
-                s.update({k: v for k, v in saved.items() if k in DEFAULT_SETTINGS})
         except (OSError, ValueError):
-            pass
+            saved = None
+        for k, v in (saved.items() if isinstance(saved, dict) else ()):
+            if k in DEFAULT_SETTINGS:
+                try:
+                    s[k] = _clean(k, v)
+                except (TypeError, ValueError):
+                    pass             # edited by hand and wrong: keep the default
     return s
 
 
+def changes_folders(new: dict) -> bool:
+    """Whether saving these settings would switch to another photos or output folder."""
+    s = load_settings()
+    return any(k in new and _clean(k, new[k]) != s[k] for k in ("library_dir", "output_dir"))
+
+
+def _clean(k: str, v):
+    """A setting in the form the rest of the program expects. Raises ValueError if it makes no sense."""
+    if k == "delete_strictness" and v not in DELETE_PRESETS:
+        raise ValueError(k)
+    if k == "print_pickiness" and v not in PRINT_PRESETS:
+        raise ValueError(k)
+    if k == "helper_browser" and v not in ("auto", "chrome", "edge"):
+        raise ValueError(k)
+    if k == "dup_detection":
+        return bool(v)
+    if k == "home_country":
+        return str(v or "").strip().upper()[:2]
+    if k == "home_region":
+        return str(v or "").strip()
+    if k in ("library_dir", "output_dir"):
+        # "Copy as path" in Windows puts quotation marks around the path.
+        v = str(v or "").strip().strip('"').strip()
+        if v:
+            v = os.path.abspath(os.path.expanduser(v))
+        return v or DEFAULT_SETTINGS[k]
+    if k in ("min_print_long_side", "dup_window_min", "travel_min_photos", "workers", "batch_size"):
+        return max(1 if k in ("batch_size", "travel_min_photos") else 0, int(v))
+    if k == "scene_sim":
+        return float(v)
+    if k == "advanced":
+        return {str(n): float(x) for n, x in dict(v or {}).items()}
+    return v
+
+
 def save_settings(new: dict) -> dict:
+    """Saves the settings that make sense and leaves the rest as they were."""
     with _lock:
         s = load_settings()
         for k, v in new.items():
             if k not in DEFAULT_SETTINGS:
                 continue
-            if k in ("delete_strictness",) and v not in DELETE_PRESETS:
+            try:
+                s[k] = _clean(k, v)
+            except (TypeError, ValueError):
                 continue
-            if k in ("print_pickiness",) and v not in PRINT_PRESETS:
-                continue
-            if k == "helper_browser" and v not in ("auto", "chrome", "edge"):
-                continue
-            if k == "dup_detection":
-                v = bool(v)
-            if k == "home_country":
-                v = str(v or "").strip().upper()[:2]
-            if k == "home_region":
-                v = str(v or "").strip()
-            s[k] = v
-        SETTINGS_PATH.write_text(json.dumps(s, indent=2), encoding="utf-8")
+        tmp = SETTINGS_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(s, indent=2), encoding="utf-8")
+        os.replace(tmp, SETTINGS_PATH)
         return s
 
 

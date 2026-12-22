@@ -138,6 +138,7 @@ def _upd(r, **fields) -> None:
 class Helper:
     def __init__(self):
         self.lock = threading.Lock()
+        self.start_lock = threading.Lock()
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.go_on = threading.Event()
@@ -185,7 +186,7 @@ class Helper:
         self.browser_name, exe = found
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         args = [exe, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE_DIR}",
-                "--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*"]
+                "--no-first-run", "--no-default-browser-check"]
         args += [a for a in os.environ.get("PHOTOCURATOR_BROWSER_ARGS", "").split() if a]
         args.append("https://photos.google.com/")
         subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -198,6 +199,10 @@ class Helper:
 
     # ------------------------------------------------------------------ run control
     def start(self, year: int, month: int | str | None) -> None:
+        with self.start_lock:
+            self._start(year, month)
+
+    def _start(self, year: int, month: int | str | None) -> None:
         if self.busy():
             raise RuntimeError("The delete helper is already running.")
         if not _port_open():
@@ -538,7 +543,11 @@ class Helper:
         end = time.time() + seconds
         while time.time() < end:
             try:
-                if pid not in page.url:
+                u = page.url
+                if pid not in u:
+                    # Google Photos moved on to the next photo. A sign-in or error page is no proof.
+                    if not any(u.startswith(p) for p in ALLOWED_PREFIXES) or "/about" in u:
+                        return "none"
                     return "left"
                 snack = page.get_by_text(_SNACK).first
                 if snack.count() and snack.is_visible():

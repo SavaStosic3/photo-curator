@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import csv
 import html
+import io
 import os
 import re
 import shutil
+import threading
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -25,6 +27,8 @@ from urllib.parse import quote
 from . import config, db, imaging, metrics
 
 _FINAL = db.FINAL_SQL
+# One writer at a time: a page can be refreshed after your clicks while a run writes the same folder.
+WRITE_LOCK = threading.RLock()
 
 
 def year_dir(year: int, s: dict) -> Path:
@@ -147,17 +151,38 @@ def _card(r, kind: str, thumb_rel: str, copy_rel: str | None = None) -> str:
             f"<div class='links'>{''.join(links)}</div></div></div>")
 
 
-def _write_csv(path: Path, header: list, rows: list) -> None:
-    tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f)
-        w.writerow(header)
-        w.writerows(rows)
-    os.replace(tmp, path)
+def write_file(path: Path, text: str, log=print) -> None:
+    """Writes a page or list in one go. A list that is open in Excel can't be replaced on Windows:
+    that is reported, and doesn't stop the run."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(text.encode("utf-8"))
+    try:
+        os.replace(tmp, path)
+    except PermissionError:
+        tmp.unlink(missing_ok=True)
+        log(f"Couldn't update {path.name}: it's open in another program. Close it there; "
+            "it's written again with the next change.")
+
+
+def _cell(v):
+    """Text a spreadsheet would run as a formula (a file called "=1+1.jpg") is written as text."""
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
+
+
+def write_csv(path: Path, header: list, rows: list, log=print) -> None:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    w.writerows([_cell(v) for v in row] for row in rows)
+    write_file(path, "\ufeff" + buf.getvalue(), log)
 
 
 def write_month(year: int, month: int, s: dict | None = None, log=print) -> dict:
-    s = s or config.load_settings()
+    with WRITE_LOCK:
+        return _write_month(year, month, s or config.load_settings(), log)
+
+
+def _write_month(year: int, month: int, s: dict, log) -> dict:
     mname = config.MONTH_NAMES[month - 1]
     mdir = month_dir(year, month, s)
     dels = final_rows(year, month, "delete")
@@ -220,11 +245,11 @@ def write_month(year: int, month: int, s: dict | None = None, log=print) -> dict
         pdir.rmdir()
 
     # CSV lists
-    _write_csv(mdir / "Delete list.csv",
+    write_csv(mdir / "Delete list.csv",
                ["File", "Taken", "Reason", "Decided by", "Deleted", "From", "Google Photos link", "Original file"],
                [[r["name"], r["taken"], source_and_reason(r)[1], source_and_reason(r)[0],
                  (r["trash_result"] or "yes") if r["done"] else "", SOURCE_LABEL.get(db.source_of(r), ""),
-                 r["gp_url"] or "", r["path"]] for r in dels])
+                 r["gp_url"] or "", r["path"]] for r in dels], log)
     prow = []
     for r in prints:
         ps = metrics.print_sizes(r["width"] or 0, r["height"] or 0)
@@ -232,10 +257,10 @@ def write_month(year: int, month: int, s: dict | None = None, log=print) -> dict
                      f"{r['aes']:.1f}" if r["aes"] else "", ps["sharp"] or "", ps["wall"] or "",
                      ", ".join(ps["nocrop"]),
                      str(copies.get(r["key"], "")), r["gp_url"] or "", r["path"]])
-    _write_csv(mdir / "Print list.csv",
+    write_csv(mdir / "Print list.csv",
                ["File", "Taken", "Place", "Reason", "Decided by", "Aesthetic (1-10)", "Sharp up to",
                 "Wall OK up to", "No-crop sizes", "Print file", "Google Photos link", "Original file"],
-               prow)
+               prow, log)
 
     # Report page
     e = html.escape
@@ -244,10 +269,10 @@ def write_month(year: int, month: int, s: dict | None = None, log=print) -> dict
                            f"Print/{quote(copies[r['key']].name)}" if r["key"] in copies else None)
                      for r in prints)
     srcs = {db.source_of(r) for r in dels}
-    hint = ("Nothing has been deleted yet. " + (
+    hint = ("" if any(r["done"] for r in dels) else "Nothing has been deleted yet. ") + (
         "Click a photo to open it in Google Photos and delete it there." if srcs == {"google"} else
         "Click a photo to open it. Delete the photos in the app they came from, or confirm the list "
-        "in Photo Curator to move the files to the " + config.TRASH_NAME + "."))
+        "in Photo Curator to move the files to the " + config.TRASH_NAME + ".")
     body = (f"<section class='del'><h2>Delete<span class='n'>{len(dels)}</span></h2>"
             f"<p class='hint'>{e(hint)}</p>"
             f"<div class='grid'>{dcards or '<p class=empty>Nothing to delete this month.</p>'}</div></section>"
@@ -255,9 +280,7 @@ def write_month(year: int, month: int, s: dict | None = None, log=print) -> dict
             "<p class='hint'>Full-resolution copies are in the Print folder, ready for a print lab.</p>"
             f"<div class='grid'>{pcards or '<p class=empty>No print picks this month.</p>'}</div></section>")
     sub = e(f"{config.plural(total, 'photo')}. {len(dels)} to delete, {len(prints)} to print.")
-    tmp = mdir / f"{mname} {year}.tmp"
-    tmp.write_text(_page(f"{mname} {year}", sub, body), encoding="utf-8")
-    os.replace(tmp, mdir / f"{mname} {year}.html")
+    write_file(mdir / f"{mname} {year}.html", _page(f"{mname} {year}", sub, body), log)
     return {"delete": len(dels), "print": len(prints), "total": total}
 
 
@@ -296,8 +319,12 @@ def best_of_year(year: int, n: int = 12) -> list:
         (db.current_token(), year, n)).fetchall()
 
 
-def write_year(year: int, s: dict | None = None) -> None:
-    s = s or config.load_settings()
+def write_year(year: int, s: dict | None = None, log=print) -> None:
+    with WRITE_LOCK:
+        _write_year(year, s or config.load_settings(), log)
+
+
+def _write_year(year: int, s: dict, log) -> None:
     ydir = year_dir(year, s)
     ydir.mkdir(parents=True, exist_ok=True)
     e = html.escape
@@ -328,4 +355,4 @@ def write_year(year: int, s: dict | None = None) -> None:
             f"<div class='grid'>{cards or '<p class=empty>No print picks yet.</p>'}</div>{travel_html}</section>")
     sub = e(f"{config.plural(sum(m['total'] for m in months), 'photo')}. "
             f"{sum(m['delete'] for m in months)} to delete, {sum(m['print'] for m in months)} to print.")
-    (ydir / f"{year} overview.html").write_text(_page(f"{year} overview", sub, body), encoding="utf-8")
+    write_file(ydir / f"{year} overview.html", _page(f"{year} overview", sub, body), log)

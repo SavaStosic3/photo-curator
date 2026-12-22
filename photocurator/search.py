@@ -2,7 +2,7 @@
 
 Every analysed photo already has a CLIP embedding in the database, so a search is one
 matrix multiply. Only word searches need the model (loaded once, on the first search).
-Photos already deleted in Google Photos are left out.
+Photos you have already deleted are left out.
 """
 from __future__ import annotations
 
@@ -85,6 +85,11 @@ def _rank(vec: np.ndarray, year: int | None, min_score: float | None, skip: str 
         if len(out) > want:
             break
     return {"rows": out[offset:want], "more": len(out) > want, "total": len(idx)}
+
+
+def ready() -> bool:
+    """True once there is an analysed photo to search."""
+    return len(_matrix()[0]) > 0
 
 
 def by_words(text: str, brain, year: int | None = None, offset: int = 0, limit: int = 60) -> dict:

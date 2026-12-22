@@ -11,16 +11,60 @@ import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from flask import Flask, abort, jsonify, request, send_file
 
-from . import __version__, ai, config, db, helper, imaging, library, macphotos, metrics, outputs, \
+from . import __version__, ai, config, db, decide, helper, imaging, library, macphotos, metrics, outputs, \
     pipeline, search, travel, videos
 
 app = Flask(__name__, static_folder=None)
 JOB = pipeline.JOB
 _KH = re.compile(r"^[0-9a-f]{16}$")
 IS_WIN, IS_MAC = config.IS_WIN, config.IS_MAC
+
+
+# ---------------------------------------------------------------- only for you
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+@app.before_request
+def _only_this_computer():
+    """Any website open in your browser can send requests to this address. Only Photo Curator's own
+    page may: other sites must not see your photos (a Host that isn't this computer: DNS rebinding)
+    or change anything (a foreign Origin, or a form instead of JSON)."""
+    host = urlsplit(f"//{request.host}").hostname
+    if host not in _LOCAL_HOSTS:
+        return jsonify({"error": "Photo Curator only answers on this computer."}), 403
+    if request.method not in ("GET", "HEAD"):
+        origin = request.headers.get("Origin")
+        if (origin and origin != f"http://{request.host}") or not request.is_json:
+            return jsonify({"error": "Only Photo Curator's own page may do that."}), 403
+        if not isinstance(request.get_json(silent=True), dict):
+            return jsonify({"error": "That request couldn't be read."}), 400
+    return None
+
+
+@app.after_request
+def _headers(resp):
+    resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+    return resp
+
+
+@app.teardown_request
+def _close_db(_exc):
+    db.close()
+
+
+@app.errorhandler(ValueError)
+def _bad_value(e):
+    return jsonify({"error": f"That doesn't look right: {e}"}), 400
 
 
 # ---------------------------------------------------------------- helpers
@@ -219,20 +263,16 @@ def state():
 
 @app.post("/api/settings")
 def set_settings():
-    data = request.get_json(force=True) or {}
-    for k in ("min_print_long_side", "dup_window_min", "travel_min_photos"):
-        if k in data:
-            try:
-                data[k] = max(0, int(data[k]))
-            except (TypeError, ValueError):
-                data.pop(k)
-    return jsonify(config.save_settings(data))
+    new = request.get_json()
+    if (JOB.busy() or helper.HELPER.busy()) and config.changes_folders(new):
+        return jsonify({"error": "Photo Curator is busy. Wait until it's done, or stop it, before you change folders."}), 409
+    return jsonify(config.save_settings(new))
 
 
 @app.post("/api/browse")
 def browse():
     """Shows the system's folder picker and returns the chosen folder ("" if cancelled)."""
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     s = config.load_settings()
     kind = data.get("kind", "library")
     initial = s.get("library_dir" if kind == "library" else "output_dir") or str(Path.home())
@@ -291,7 +331,7 @@ def scan():
 
 @app.post("/api/run")
 def run():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     if data.get("year") == "all":
         return _start("Analysing all years", pipeline.do_run_all)
     year = int(data.get("year") or 0)
@@ -303,14 +343,15 @@ def run():
 
 @app.post("/api/reclassify")
 def reclassify():
-    year = int((request.get_json(force=True) or {}).get("year") or 0)
+    year = int(request.get_json().get("year") or 0)
     return _start(f"Re-sorting {year}", pipeline.do_reclassify, year)
 
 
 @app.post("/api/cancel")
 def cancel():
-    JOB.cancel_flag = True
-    JOB.log("Stopping after the current photo…")
+    if JOB.busy():
+        JOB.cancel_flag = True
+        JOB.log("Stopping after the current photo…")
     return jsonify({"ok": True})
 
 
@@ -357,13 +398,13 @@ def videos_view(year):
 
 @app.post("/api/videos/read")
 def videos_read():
-    year = int((request.get_json(force=True) or {}).get("year") or 0)
+    year = int(request.get_json().get("year") or 0)
     return _start(f"Reading {year} videos", pipeline.do_videos, year)
 
 
 @app.post("/api/video/decide")
 def video_decide():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     r = _video(data.get("kh"))
     if helper.HELPER.busy():
         return jsonify({"error": "The delete helper is running. Stop it first."}), 409
@@ -373,7 +414,7 @@ def video_decide():
 
 @app.post("/api/video/done")
 def video_done():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     r = _video(data.get("kh"))
     videos.set_done(r["key"], bool(data.get("done")))
     return jsonify({"item": videos.item(videos.by_kh(r["kh"])), "summary": videos.summary(r["year"])})
@@ -381,7 +422,7 @@ def video_done():
 
 @app.post("/api/video/confirm")
 def video_confirm():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     if helper.HELPER.busy():
         return jsonify({"error": "The delete helper is running. Stop it before changing confirmations."}), 409
     year = int(data.get("year") or 0)
@@ -403,6 +444,8 @@ def search_words():
     year = int(request.args.get("year") or 0) or None
     offset = max(0, int(request.args.get("offset") or 0))
     if not q:
+        return jsonify({"items": [], "more": False, "total": 0})
+    if not search.ready():
         return jsonify({"items": [], "more": False, "total": 0})
     try:
         br = pipeline.brain(JOB)          # loads the model on the first search (about 15 s)
@@ -481,7 +524,7 @@ def travel_place(year):
 
 @app.post("/api/book")
 def book():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     r = _row(data.get("kh"))
     try:
         res = travel.set_book(r["year"], r["key"], bool(data.get("on")))
@@ -515,9 +558,17 @@ def dupes(kh):
     return jsonify({"items": _items(rows, _dup_counts(r["year"], r["month"]))})
 
 
+@app.post("/api/items")
+def items_now():
+    """The current state of these photos (search results, after a decision changed some of them)."""
+    khs = (request.get_json().get("khs") or [])[:500]
+    rows = [r for r in (db.by_kh(str(kh)) for kh in khs) if r is not None]
+    return jsonify({"items": _items(rows)})
+
+
 @app.post("/api/decide")
 def decide_one():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     r = _row(data.get("kh"))
     d = data.get("decision")
     if d not in ("delete", "print", "ignore", "auto", "keep"):
@@ -528,16 +579,18 @@ def decide_one():
         suggested = r["auto_decision"]
         d = "ignore" if suggested == "delete" else "auto"
     # Any change takes the photo off the confirmed list until you confirm the month again.
-    db.update(r["key"], user_decision=None if d == "auto" else d, delete_ok=0,
+    new = None if d == "auto" else d
+    db.update(r["key"], user_decision=new, delete_ok=0,
               done=r["done"] if d in ("delete", "auto") else 0)
+    regrouped = (r["user_decision"] == "delete") != (new == "delete") and decide.regroup(r)
     _refresh_month_later(r["year"], r["month"])
-    return jsonify({"item": _items([db.by_kh(r["kh"])])[0]})
+    return jsonify({"item": _items([db.by_kh(r["kh"])])[0], "regrouped": regrouped})
 
 
 @app.post("/api/confirm")
 def confirm_month():
     """Confirm (or un-confirm) a month's Delete list. Only confirmed photos can be trashed by the helper."""
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     year, month = int(data.get("year") or 0), int(data.get("month") or 0)
     if helper.HELPER.busy():
         return jsonify({"error": "The delete helper is running. Stop it before changing confirmations."}), 409
@@ -556,9 +609,9 @@ def confirm_month():
 
 @app.post("/api/done")
 def done_one():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     r = _row(data.get("kh"))
-    db.update(r["key"], done=1 if data.get("done") else 0)
+    db.update(r["key"], done=1 if data.get("done") else 0, trash_result=None)
     _refresh_month_later(r["year"], r["month"])
     return jsonify({"ok": True})
 
@@ -566,8 +619,8 @@ def done_one():
 @app.post("/api/open")
 def open_item():
     """Opens photos where they live: their Google Photos page, or the file in its usual app."""
-    data = request.get_json(force=True) or {}
-    khs = data.get("khs") or [data.get("kh")]
+    data = request.get_json()
+    khs = data.get("khs") or [data.get("kh") or ""]
     n = 0
     for kh in khs[:25]:
         r = _media(kh)
@@ -585,7 +638,7 @@ def open_item():
 
 @app.post("/api/reveal")
 def reveal():
-    r = _media((request.get_json(force=True) or {}).get("kh"))
+    r = _media(request.get_json().get("kh"))
     if not os.path.exists(r["path"]):
         return jsonify({"error": "The original file is no longer at " + r["path"]}), 404
     _open_path(r["path"], select=True)
@@ -594,7 +647,7 @@ def reveal():
 
 @app.post("/api/open_folder")
 def open_folder():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     s = config.load_settings()
     year = int(data.get("year") or 0)
     what = data.get("what")
@@ -627,7 +680,7 @@ def open_folder():
 @app.post("/api/trash")
 def trash_files():
     """Moves the confirmed photos (or videos) that are plain files to the Recycle Bin / Trash."""
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     year = int(data.get("year") or 0)
     scope = data.get("scope")
     scope = "videos" if scope == "videos" else int(scope) if scope else None
@@ -665,7 +718,7 @@ def _scope_arg(data: dict):
 @app.post("/api/helper/album")
 def helper_album():
     """Mac Photos library: put the confirmed photos in an album, ready to delete in Photos."""
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     try:
         return jsonify(macphotos.make_album(int(data.get("year") or 0), _scope_arg(data)))
     except Exception as e:  # noqa: BLE001
@@ -675,7 +728,7 @@ def helper_album():
 @app.post("/api/helper/photos-done")
 def helper_photos_done():
     """Mac Photos library: after you deleted them in Photos, tick them as deleted here."""
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     year = int(data.get("year") or 0)
     res = macphotos.mark_deleted(year, _scope_arg(data))
     for m in res["months"]:
@@ -693,7 +746,7 @@ def helper_browser():
 
 @app.post("/api/helper/start")
 def helper_start():
-    data = request.get_json(force=True) or {}
+    data = request.get_json()
     if JOB.busy():
         return jsonify({"error": "Wait for the current task to finish first."}), 409
     m = data.get("month")
@@ -744,7 +797,7 @@ def _is_photocurator(port: int) -> bool:
     import json
     import urllib.request
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=2) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=5) as r:
             d = json.loads(r.read().decode("utf-8"))
         return isinstance(d, dict) and "delete_presets" in d and "scan_root" in d
     except Exception:  # noqa: BLE001
@@ -774,7 +827,7 @@ def main(argv=None) -> None:
 
     ap = argparse.ArgumentParser(prog="photocurator", description="Photo Curator: sort a photo library "
                                  "into what to delete and what to print. Opens in your browser.")
-    ap.add_argument("--port", type=int, default=8765, help="port for the local web page (default 8765)")
+    ap.add_argument("--port", type=int, default=8765, metavar="N", help="port for the local web page (default 8765)")
     ap.add_argument("--no-browser", action="store_true", help="don't open the browser")
     ap.add_argument("--version", action="version", version=f"Photo Curator {__version__}")
     a = ap.parse_args(argv)
@@ -798,4 +851,4 @@ def main(argv=None) -> None:
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        pass
+        print("Photo Curator has stopped.")

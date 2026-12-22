@@ -1,0 +1,44 @@
+name: Something doesn't work
+description: Report a bug
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Issues are public: please leave out private photos, file and folder names, and anything else you wouldn't post online.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: "I pressed … and saw …"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again?
+      description: If you can, try it with the demo photos (`python tools/make_demo_photos.py demo-photos`).
+  - type: dropdown
+    id: system
+    attributes:
+      label: Your computer
+      options: [Windows 11, Windows 10, Mac (Apple Silicon), Mac (Intel), Linux]
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where are the photos from?
+      multiple: true
+      options: [Google Takeout, iCloud, Mac Photos library, A folder on this computer, Something else]
+  - type: input
+    id: version
+    attributes:
+      label: Photo Curator version
+      description: At the bottom of Settings.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Press **Log** under the progress bar and paste the last lines, or paste what the setup window said.
+      render: text

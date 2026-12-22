@@ -19,27 +19,30 @@ echo
 
 OS="$(uname -s)"
 
-# ---- find Python 3.10-3.13 ------------------------------------------------------
+# ---- find Python 3.10-3.14 ------------------------------------------------------
 ok_python() {
-  "$1" -c 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] <= (3, 13) else 1)' >/dev/null 2>&1
+  "$1" -c 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] <= (3, 14) else 1)' >/dev/null 2>&1
 }
 PY=""
-for c in python3.12 python3.13 python3.11 python3.10 \
-         /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 \
-         /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 \
-         /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 \
-         /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 /usr/local/bin/python3.12 \
-         python3; do
+VERSIONS="3.13 3.12 3.14 3.11 3.10"
+# PyTorch for Intel Macs stopped at Python 3.12.
+[ "$OS" = "Darwin" ] && [ "$(uname -m)" = "x86_64" ] && VERSIONS="3.12 3.11 3.10 3.13 3.14"
+CANDIDATES=""
+for v in $VERSIONS; do
+  CANDIDATES="$CANDIDATES python$v /Library/Frameworks/Python.framework/Versions/$v/bin/python3"
+  CANDIDATES="$CANDIDATES /opt/homebrew/bin/python$v /usr/local/bin/python$v"
+done
+for c in $CANDIDATES python3; do
   if command -v "$c" >/dev/null 2>&1 && ok_python "$c"; then PY="$c"; break; fi
 done
 if [ -z "$PY" ]; then
-  say "Python 3.10 to 3.13 was not found."
+  say "Python 3.10 to 3.14 was not found."
   if [ "$OS" = "Darwin" ]; then
-    say "Install Python 3.12 from https://www.python.org/downloads/macos/"
-    say "(or, with Homebrew: brew install python@3.12), then run setup.command again."
+    say "Install Python 3.13 (on an Intel Mac: 3.12) from https://www.python.org/downloads/macos/"
+    say "(or, with Homebrew: brew install python@3.13), then run setup.command again."
   else
-    say "Install Python 3.12 with your package manager, for example:"
-    say "  sudo apt install python3.12 python3.12-venv"
+    say "Install Python with your package manager, for example:"
+    say "  sudo apt install python3 python3-venv"
     say "then run setup.command again."
   fi
   finish 1

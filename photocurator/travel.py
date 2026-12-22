@@ -19,7 +19,6 @@ within 3 hours). Places with fewer than "travel_min_photos" photos are skipped.
 """
 from __future__ import annotations
 
-import csv
 import html
 import os
 import re
@@ -278,7 +277,11 @@ def _fmt_range(a: str, b: str) -> str:
 
 
 def write_travel(year: int, s: dict | None = None, log=print) -> dict:
-    s = s or config.load_settings()
+    with outputs.WRITE_LOCK:
+        return _write_travel(year, s or config.load_settings(), log)
+
+
+def _write_travel(year: int, s: dict, log) -> dict:
     base = travel_dir(year, s)
     gs = groups(year, s)
     wanted_keys = {r["key"] for rows in gs.values() for r in rows}
@@ -335,7 +338,7 @@ def write_travel(year: int, s: dict | None = None, log=print) -> dict:
     _sync_books(year, groups(year, s), s, log)
     gs = groups(year, s)
     for label, rows in gs.items():
-        _write_place(year, label, base / folder_name(label), rows)
+        _write_place(year, label, base / folder_name(label), rows, log)
 
     # Folders for places that no longer qualify: remove only what we made.
     if base.exists():
@@ -352,7 +355,7 @@ def write_travel(year: int, s: dict | None = None, log=print) -> dict:
     return {"places": len(gs), "photos": len(wanted_keys)}
 
 
-def _write_place(year: int, label: str, pdir: Path, rows: list) -> None:
+def _write_place(year: int, label: str, pdir: Path, rows: list, log=print) -> None:
     tdir = pdir / "thumbnails"
     tdir.mkdir(parents=True, exist_ok=True)
     keep = set()
@@ -389,7 +392,7 @@ def _write_place(year: int, label: str, pdir: Path, rows: list) -> None:
             + (f", {in_book} in the book" if in_book else "") + ".")
     if cities:
         sub += "<br>" + e(", ".join(cities[:12]))
-    _finish_page(year, label, pdir, sub, sections, csv_rows)
+    _finish_page(year, label, pdir, sub, sections, csv_rows, log)
 
 
 def _day_sections(days: dict, start: datetime, csv_rows: list, visit: int | None) -> list[str]:
@@ -425,15 +428,11 @@ def _day_sections(days: dict, start: datetime, csv_rows: list, visit: int | None
     return out
 
 
-def _finish_page(year: int, label: str, pdir: Path, sub: str, sections: list, csv_rows: list) -> None:
+def _finish_page(year: int, label: str, pdir: Path, sub: str, sections: list, csv_rows: list, log=print) -> None:
     page = outputs._page(f"{label} {year}", sub, "".join(sections))
     page = page.replace("</style>", ".card.book{border-color:var(--ok);box-shadow:inset 0 0 0 1px var(--ok)}"
                         ".tag.pk{color:var(--frame)}.tag.bk{color:var(--ok)}</style>")
-    tmp = pdir / f"{folder_name(label)} {year}.tmp"
-    tmp.write_text(page, encoding="utf-8")
-    os.replace(tmp, pdir / f"{folder_name(label)} {year}.html")
-    with open(pdir / "Photo list.csv", "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f)
-        w.writerow(["Visit", "Day", "Date", "Time", "File", "Place", "In the book", "Print pick", "Aesthetic (1-10)",
-                    "Full-size copy", "Google Photos link"])
-        w.writerows(csv_rows)
+    outputs.write_file(pdir / f"{folder_name(label)} {year}.html", page, log)
+    outputs.write_csv(pdir / "Photo list.csv",
+                      ["Visit", "Day", "Date", "Time", "File", "Place", "In the book", "Print pick",
+                       "Aesthetic (1-10)", "Full-size copy", "Google Photos link"], csv_rows, log)

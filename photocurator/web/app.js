@@ -6,7 +6,9 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const r = await fetch(path, opt);
+  let r;
+  try { r = await fetch(path, opt); }
+  catch { throw new Error("Photo Curator isn't running. Start it again, then try once more."); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `${r.status} ${r.statusText}`);
   return j;
@@ -15,15 +17,16 @@ async function api(path, body) {
 const S = { state: null, year: null, yearData: null, month: null, view: "delete", items: [], hideDone: false,
             lb: -1, polling: false, lastOpened: [], best: false, travel: false, places: [], home: "",
             place: null, placeData: null, placeAll: [], bookFilter: "all", group: null,
-            videos: false, vData: null, vFilter: "all", search: null, progress: false, ov: null, crop: null,
+            start: false, typed: null, undo: null, videos: false, vData: null, vFilter: "all", search: null, progress: false, ov: null, crop: null,
             trashAsk: null, hScope: "", photosAsk: false, albumMsg: "", albumBusy: false };
 
-/* Leave every special page (best of, travel, videos, search, progress, duplicate group). */
+/* Leave every special page (start, best of, travel, videos, search, progress, duplicate group). */
 function resetViews() {
+  S.start = false;
   S.best = false; S.travel = false; S.place = null; S.group = null;
   S.videos = false; S.search = null; S.progress = false;
 }
-const onMonthPage = () => !S.best && !S.travel && !S.videos && !S.search && !S.progress;
+const onMonthPage = () => !S.start && !S.best && !S.travel && !S.videos && !S.search && !S.progress;
 
 function fmtBytes(b) {
   b = b || 0;
@@ -46,9 +49,10 @@ const trashName = () => S.state?.trash_name || "Trash";
 const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 const withYear = (when, year) => !year ? when : when.includes(",") ? when.replace(",", ` ${year},`) : `${when} ${year}`;
 
-function toast(msg, ms = 3200) {
+function toast(msg, ms = 3200, undo = false) {
   const t = $("#toast");
   t.textContent = msg; t.hidden = false;
+  if (undo) t.insertAdjacentHTML("beforeend", ` <button class="link" id="undo">Undo</button>`);
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
 }
 const fail = (e) => toast(e.message || String(e), 6000);
@@ -127,10 +131,27 @@ async function refresh({ month = true } = {}) {
 }
 
 /* ------------------------------------------------------------------ render */
-function render() {
+function render() { keepFocus(draw); }
+
+/* Drawing the page again replaces its buttons. Put the keyboard focus back on the same button, or on
+   the same kind of button of the photo that moved into its place. */
+function keepFocus(redraw) {
+  const a = document.activeElement, layout = $(".layout");
+  if (!a || !layout.contains(a) || a.id === "main") return redraw();
+  const attr = ([k, v]) => `[data-${k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())}="${CSS.escape(v)}"]`;
+  const same = a.id ? "#" + CSS.escape(a.id) : Object.entries(a.dataset).map(attr).join("");
+  const at = $$(".frame").indexOf(a.closest(".frame"));
+  redraw();
+  if (layout.contains(document.activeElement)) return;
+  const cards = $$(".frame"), card = at >= 0 ? cards[Math.min(at, cards.length - 1)] : null;
+  const el = (same && $(same, layout)) || (card && ((a.dataset.q && $(attr(["q", a.dataset.q]), card)) || $(".btn", card)));
+  if (el) el.focus({ preventScroll: true });
+}
+
+function draw() {
   const st = S.state;
   renderRail();
-  if (!st.settings.library_dir || !st.years.length) return renderWelcome();
+  if (S.start || !st.settings.library_dir || !st.years.length) return renderWelcome();
   if (S.progress) return renderProgress();
   if (S.group) return renderGroup();
   if (S.search) return renderSearch();
@@ -163,9 +184,9 @@ function renderRail() {
   rail.innerHTML = `
     <div class="railhead"><h4>${S.year}</h4><div class="legend"><span class="d">delete</span><span class="p">print</span></div></div>
     ${months}
-    <button class="month" data-best aria-current="${special(S.best)}"><span class="mn">Best of ${S.year}</span><span class="ct"><span class="p">${yd.best.length}</span></span></button>
+    <button class="month" data-best aria-current="${special(S.best)}"><span class="mn">Best of ${S.year}</span><span class="ct">${n(yd.best.length, "p")}</span></button>
     <button class="month" data-travel aria-current="${special(S.travel)}"><span class="mn">Travel</span><span class="ct"><span class="${yd.places ? "" : "zero"}">${yd.places ?? ""}</span></span></button>
-    <button class="month" data-videos aria-current="${special(S.videos)}" title="${vs.count} videos${vs.marked ? `, ${vs.marked} marked to delete` : ""}"><span class="mn">Videos</span><span class="ct">${vs.marked ? `<span class="d">${vs.marked}</span>` : ""}<span class="zero">${vs.count || ""}</span></span></button>
+    <button class="month" data-videos aria-current="${special(S.videos)}" title="${plural(vs.count, "video", "videos")}${vs.marked ? `, ${vs.marked} marked to delete` : ""}"><span class="mn">Videos</span><span class="ct">${vs.marked ? `<span class="d">${vs.marked}</span>` : ""}<span class="zero">${vs.count || ""}</span></span></button>
     ${anySorted ? `<div class="sep"></div>
     <div class="helperbox">
       ${anyReady ? `<p><span class="big">${anyReady.toLocaleString()}</span> confirmed ${vs.confirmed ? (anyReady === 1 ? "item is" : "photos and videos are") : (anyReady === 1 ? "photo is" : "photos are")} ready to delete.</p>
@@ -193,9 +214,9 @@ function sourcesLine() {
 
 function renderWelcome() {
   const st = S.state;
-  const lib = st.settings.library_dir || "";
-  const years = st.years.map((y) => `<button class="yearchip" data-year="${y.year}" aria-pressed="${y.year === S.year}">
-      <b>${y.year}</b><span>${y.count.toLocaleString()} photos</span></button>`).join("");
+  const lib = S.typed ?? (st.settings.library_dir || "");
+  const years = st.years.map((y) => `<button class="yearchip" data-year="${y.year}">
+      <b>${y.year}</b><span>${plural(y.count, "photo", "photos")}</span></button>`).join("");
   $("#main").innerHTML = `
     <div class="welcome">
       <h1>Tidy up your photo library</h1>
@@ -219,7 +240,7 @@ function renderWelcome() {
           ${sourcesLine()}
           ${years ? `<div class="years">${years}</div>` : ""}</li>
         <li><h3>Sort a year</h3>
-          <p>Pick a year at the top and press <b>Run</b>. ${S.cpu ? "Without a graphics card this takes a while (see below)." : "With a graphics card a year takes a few minutes."}
+          <p>Pick a year and press <b>Run</b>. ${S.cpu ? "Without a graphics card this takes a while (see below)." : "With a graphics card a year takes a few minutes."}
           Nothing is deleted: you check each month's lists and decide.</p>${cpuNotice()}</li>
       </ol>
     </div>`;
@@ -353,7 +374,7 @@ function renderMonth() {
   if (S.view === "delete") {
     const left = S.items.filter((x) => !x.done && x.origin === "google").length;
     tools = `${left ? `<button class="btn" id="openNext" title="Open them as browser tabs, delete them there, then mark them here">Open next 10 in Google Photos</button>` : ""}
-      ${S.lastOpened.length ? `<button class="btn" id="markOpened">Mark those ${S.lastOpened.length} deleted</button>` : ""}
+      ${S.lastOpened.length ? `<button class="btn" id="markOpened">Mark ${S.lastOpened.length === 1 ? "that one" : `those ${S.lastOpened.length}`} deleted</button>` : ""}
       <label class="check" style="margin:0"><input type="checkbox" id="hideDone" ${S.hideDone ? "checked" : ""}> Hide deleted</label>
       <span class="grow"></span><span class="note">${m.deleted} of ${m.delete} deleted</span>`;
   } else if (S.view === "print" && S.items.length) {
@@ -414,7 +435,7 @@ function videoCard(it, i) {
   if (it.done) cls.push("is-done");
   const notConf = it.marked && !it.done && !it.confirmed && S.vData.summary.confirmed > 0;
   return `<article class="${cls.join(" ")}" data-i="${i}">
-    <button class="shot" data-open="${i}" aria-label="Watch ${esc(it.name)}"><img loading="lazy" src="/thumb/${it.kh}" alt="" onerror="this.style.visibility='hidden'">${it.marked ? MARK_DELETE : ""}
+    <button class="shot" data-open="${i}" aria-label="Watch ${esc(it.name)}"><img loading="lazy" src="/thumb/${it.kh}" alt="">${it.marked ? MARK_DELETE : ""}
       <span class="vbadge">▶ ${fmtDur(it.duration)}</span><span class="vsize">${esc(it.size_txt)}</span></button>
     <div class="cap"><div class="nm" title="${esc(it.name)}">${esc(it.name)}${notConf ? `<span class="newtag">not confirmed</span>` : ""}</div>
       <div class="when">${esc(it.when)}${it.place ? ", " + esc(it.place) : ""}</div></div>
@@ -438,7 +459,7 @@ function renderVideos() {
     banner = `<div class="confirm"><p><b>Videos haven't been looked for yet.</b> This scans your photos folder again (a minute or two), then reads each ${S.year} video's length and a still frame.</p>
       <button class="btn primary" id="readVideos">Find ${S.year} videos</button></div>`;
   } else if (s.unread) {
-    banner = `<div class="confirm"><p><b>${s.unread} videos still need reading</b> (length and a still frame, about ${Math.max(1, Math.round(s.unread / 8 / 60))} min).</p>
+    banner = `<div class="confirm"><p><b>${plural(s.unread, "video still needs", "videos still need")} reading</b> (length and a still frame, about ${Math.max(1, Math.round(s.unread / 8 / 60))} min).</p>
       <button class="btn primary" id="readVideos">Read them now</button></div>`;
   }
   const left = s.marked;
@@ -506,7 +527,7 @@ async function runSearch(q, like = null, likeName = "") {
   const r = await api(url);
   $("#toast").hidden = true;
   closeLightbox();
-  S.group = null; S.progress = false;
+  S.group = null; S.progress = false; S.start = false;
   S.search = { q, like, likeName, items: r.items, more: r.more, total: r.total, yearOnly: year };
   render();
   window.scrollTo(0, 0);
@@ -572,7 +593,7 @@ function renderProgress() {
     const v = y.videos;
     const vtxt = !v.count ? "" : v.marked ? fmtBytes(v.marked_bytes) : v.freed ? fmtBytes(v.freed_bytes) : "0";
     const vst = !v.count ? "" : v.marked ? (v.confirmed >= v.marked ? "ready" : "check") : v.freed ? "done" : "none";
-    const vcell = v.count ? `<td><button class="pcell st-${vst}" data-govideos="${y.year}" title="${v.count} videos (${fmtBytes(v.bytes)}), ${v.marked} marked, ${v.freed} deleted">${vtxt}</button></td>` : `<td class="muted" title="Videos not looked for yet">–</td>`;
+    const vcell = v.count ? `<td><button class="pcell st-${vst}" data-govideos="${y.year}" title="${plural(v.count, "video", "videos")} (${fmtBytes(v.bytes)}), ${v.marked} marked, ${v.freed} deleted">${vtxt}</button></td>` : S.ov.videos_scanned ? `<td></td>` : `<td class="muted" title="Videos not looked for yet">–</td>`;
     return `<tr><th class="yr">${y.year}</th>${cells}${vcell}<td class="tot">${yFreed ? `<span class="ok">${fmtBytes(yFreed)} freed</span>` : ""}${yLeft ? `<span>${fmtBytes(yLeft)} to go</span>` : ""}</td></tr>`;
   }).join("");
   $("#main").innerHTML = `<div class="progresspage">
@@ -593,7 +614,7 @@ function renderProgress() {
 /* ------------------------------------------------------------------ near-duplicate group */
 async function openGroup(kh) {
   const r = await api(`/api/dupes/${kh}`);
-  const back = S.search ? "search results" : S.best ? `Best of ${S.year}` : MONTHS[S.month - 1];
+  const back = S.search ? "the search results" : S.best ? `Best of ${S.year}` : MONTHS[S.month - 1];
   closeLightbox();
   S.group = { kh, items: r.items, back };
   render();
@@ -607,9 +628,8 @@ async function loadGroup() {
 
 async function closeGroup() {
   S.group = null;
-  await loadYear();
-  if (onMonthPage()) await loadMonth();
-  render();
+  if (S.search) S.items = S.search.items;
+  await reload();
 }
 
 function renderGroup() {
@@ -652,7 +672,7 @@ function renderTravel() {
       <div class="b"><h3>${esc(p.place)}</h3>
         <div class="when">${fmtRange(p.first, p.last)}, ${p.days} ${p.days === 1 ? "day" : "days"}${p.trips > 1 ? ` in ${p.trips} visits` : ""}</div>
         <div class="cities">${esc(p.cities.join(", "))}</div>
-        <div class="muted" style="font-size:13px">${p.count} photos${p.prints ? `, ${p.prints} print picks` : ""}${p.book ? `, <b style="color:var(--ok)">${p.book} in the book</b>` : ""}</div>
+        <div class="muted" style="font-size:13px">${plural(p.count, "photo", "photos")}${p.prints ? `, ${plural(p.prints, "print pick", "print picks")}` : ""}${p.book ? `, <b style="color:var(--ok)">${p.book} in the book</b>` : ""}</div>
         <div class="acts"><button class="btn primary" data-pick="${esc(p.place)}">Choose book photos</button>
           <button class="btn" data-place="${esc(p.place)}" data-what="travel">Open folder</button>
           <button class="btn" data-place="${esc(p.place)}" data-what="travelpage">Open page</button></div></div>
@@ -731,7 +751,7 @@ function renderPlace() {
   $("#main").innerHTML = `
     <div class="mhead"><h1>${esc(S.place)} ${S.year}</h1>
       <div class="meta"><button class="link" data-travel>All places</button>
-        <span>${all.length} photos</span><span style="color:var(--ok)"><b>${inN}</b> in the book</span>
+        <span>${plural(all.length, "photo", "photos")}</span><span style="color:var(--ok)"><b>${inN}</b> in the book</span>
         <button class="link" data-place="${esc(S.place)}" data-what="book">Open Book folder</button></div></div>
     <div class="tabs" role="tablist">${tab("all", "All", all.length)}${tab("in", "In the book", inN)}${tab("out", "Not in the book", all.length - inN)}</div>
     <div class="toolbar"><span class="note">Pick the photos for this place's travel book. Each one you add is copied to the <b>Book</b> folder straight away, at full size and in date order.
@@ -770,78 +790,97 @@ async function toggleBook(kh) {
 }
 
 /* ------------------------------------------------------------------ actions */
+/* Where to go after a change: the photo itself if it's still in the list, else the one after it. */
+function nextIndex(before, kh) {
+  const pos = new Map(S.items.map((x, i) => [x.kh, i]));
+  for (const x of before.slice(Math.max(0, before.findIndex((y) => y.kh === kh)))) if (pos.has(x.kh)) return pos.get(x.kh);
+  return S.items.length - 1;
+}
+
+/* Load what the current page shows again after decisions changed. */
+async function reload() {
+  if (S.group) await loadGroup();
+  else if (S.search) await freshen([], S.search.items.map((x) => x.kh));
+  await loadYear();
+  if (onMonthPage() && !S.group) await loadMonth();
+  const y = window.scrollY; render(); window.scrollTo(0, y);
+}
+
+/* Search results stay where they are; only their decisions are brought up to date. */
+async function freshen(items, khs) {
+  const now = new Map(items.map((x) => [x.kh, x]));
+  if (khs) (await api("/api/items", { khs })).items.forEach((x) => now.set(x.kh, x));
+  S.search.items = S.search.items.map((x) => (now.has(x.kh) ? { ...now.get(x.kh), score: x.score } : x));
+}
+
 async function decide(kh, decision) {
+  const before = S.items, was = before.find((x) => x.kh === kh);
   const res = await api("/api/decide", { kh, decision });
   const view = S.group ? "group" : S.search ? "search" : S.best ? "print" : S.view;
   const msg = decision === "auto" ? "Back to the automatic suggestion."
     : decision === "keep" ? "Kept: off the Delete list."
     : decision === "ignore" ? (view === "print" ? "Off the Print list." : view === "search" ? "Kept." : "Ignored: left alone.")
-    : decision === "print" ? "Print ✓" : "On the Delete list.";
-  toast(msg, 1800);
-  if (S.group) {
-    await loadGroup();
+    : decision === "print" ? "Print ✓"
+    : res.regrouped ? "On the Delete list. The next best shot of that moment is kept instead." : "On the Delete list.";
+  S.undo = was ? { kh, decision: was.user || "auto" } : null;
+  toast(msg, 5000, !!S.undo);
+  if (!S.group && !S.search && !S.best) {   // show the change at once; counts follow
+    S.items = res.item.final === view ? before.map((x) => (x.kh === kh ? res.item : x)) : before.filter((x) => x.kh !== kh);
     render();
-    loadYear().then(renderRail).catch(() => {});
-    return true;
-  }
-  if (S.search) {             // results stay put; only the photo's state changes
-    const i = S.items.findIndex((x) => x.kh === kh);
-    if (i >= 0) S.items[i] = { ...res.item, score: S.items[i].score };
-    const y = window.scrollY; renderSearch(); window.scrollTo(0, y);
-    loadYear().then(renderRail).catch(() => {});
-    return true;
-  }
-  const i = S.items.findIndex((x) => x.kh === kh);
-  const stays = res.item.final === view;
-  if (i >= 0) { if (stays) S.items[i] = res.item; else S.items.splice(i, 1); }
-  if (!S.best) render();   // show the change at once; counts follow
-  await loadYear();
-  render();
-  return stays;
+  } else if (S.search && !S.group) await freshen([res.item]);
+  await reload();
+  return nextIndex(before, kh);
 }
 
 async function quick(kh, decision) {
   const inLb = S.lb >= 0;
-  const stays = await decide(kh, decision);
-  if (inLb) openLightbox(stays ? S.lb : Math.min(S.lb, S.items.length - 1));
+  const next = await decide(kh, decision);
+  if (inLb) openLightbox(next);
+}
+
+async function undo() {
+  const u = S.undo;
+  if (!u) return;
+  S.undo = null;
+  const inLb = S.lb >= 0;
+  await api("/api/decide", u);
+  await reload();
+  toast("Undone.", 1500);
+  const i = S.items.findIndex((x) => x.kh === u.kh);
+  if (inLb && i >= 0) openLightbox(i);
 }
 
 async function setDone(kh, done) {
   await api("/api/done", { kh, done });
-  const it = S.items.find((x) => x.kh === kh);
-  if (it) it.done = done;
-  const m = S.yearData.months.find((x) => x.month === S.month);
-  if (m) m.deleted += done ? 1 : -1;
-  render();
+  await reload();
 }
 
 async function folder(what) {
   try { await api("/api/open_folder", { year: S.year, month: S.month, what }); } catch (e) { fail(e); }
 }
 
+/* Choosing a folder only fills in the field: Scan folder or Save uses it. */
 async function browse(kind) {
   try {
-    const r = await api("/api/browse", { kind });
-    if (!r.path) return;
-    const key = kind === "library" ? "library_dir" : "output_dir";
-    await api("/api/settings", { [key]: r.path });
-    if ($("#wLib") && kind === "library") $("#wLib").value = r.path;
-    if (kind === "library") $("#libDir").value = r.path; else $("#outDir").value = r.path;
-    S.state.settings[key] = r.path;
-    toast(kind === "library" ? "Photos folder set." : "Output folder set.");
+    const { path } = await api("/api/browse", { kind });
+    if (!path) return;
+    if ($("#settings").hidden) { S.typed = path; $("#wLib").value = path; $("#scan").focus(); return; }
+    $(kind === "library" ? "#libDir" : "#outDir").value = path;
+    $("#saveNote").textContent = "Not saved yet.";
   } catch (e) { fail(e); }
+}
+
+/* Another photos folder was chosen in Settings: its years aren't known until it is scanned. */
+async function folderChanged() {
+  $("#settings").hidden = true;
+  resetViews(); S.start = true; S.typed = null;
+  await loadState(); render(); window.scrollTo(0, 0);
+  toast("Photos folder changed. Press Scan folder to find its years.", 6000);
+  $("#scan")?.focus();
 }
 
 async function startJob(path, body) {
   try { await api(path, body); poll(); } catch (e) { fail(e); }
-}
-
-/* Draw the current page again without losing the scroll position. */
-function rerender() {
-  const y = window.scrollY;
-  if (S.videos) renderVideos(); else render();
-  renderRail();
-  window.scrollTo(0, y);
 }
 
 /* ------------------------------------------------------------------ progress */
@@ -855,11 +894,15 @@ function fmtEta(s) {
 async function poll() {
   if (S.polling) return;
   S.polling = true;
-  $("#progress").hidden = false;
-  let last = null;
+  $("#progress").hidden = false; $("#pClose").hidden = true;
+  let last = null, missed = 0, failed = false;
   while (true) {
     let p;
-    try { p = await api("/api/progress"); } catch { await sleep(1500); continue; }
+    try { p = await api("/api/progress"); missed = 0; }
+    catch (e) {
+      if (++missed === 3) { $("#ptext").textContent = "Photo Curator isn't running. Start it again and this page carries on."; $("#peta").textContent = ""; }
+      await sleep(missed < 3 ? 1000 : 3000); continue;
+    }
     const running = p.state === "running";
     $("#run").hidden = running; $("#stop").hidden = !running;
     $("#runAll").hidden = running || (S.state?.years?.length ?? 0) < 2;
@@ -870,7 +913,11 @@ async function poll() {
     $("#log").textContent = p.log.join("\n");
     if (p.device) showDevice(p);
     if (!running) {
-      if (p.state === "error") toast("Stopped with an error: " + (p.error || "see the log"), 8000);
+      if (p.state === "error") {
+        failed = true;
+        $("#ptext").textContent = "Stopped: " + (p.error || "something went wrong. See the log.");
+        $("#pfill").style.width = "0"; $("#pClose").hidden = false;
+      }
       else if (p.state === "done" && last === "running") toast(p.message || "Done.");
       break;
     }
@@ -885,7 +932,7 @@ async function poll() {
     await sleep(1000);
   }
   S.polling = false;
-  setTimeout(() => { if (!S.polling) $("#progress").hidden = $("#log").hidden; }, 4000);
+  if (!failed) setTimeout(() => { if (!S.polling) $("#progress").hidden = $("#log").hidden; }, 4000);
   await refresh();
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -940,10 +987,18 @@ function stopVideo() {
   v.pause(); v.removeAttribute("src"); v.removeAttribute("poster"); v.load(); v.dataset.kh = "";
 }
 
-function lbArrows(i) {
-  $("#lbPrev").disabled = i <= 0;
-  $("#lbNext").disabled = i >= S.items.length - 1;
+/* The photo before (-1) or after (1), without the deleted ones when they're hidden. */
+function neighbour(i, step) {
+  const hide = S.hideDone && S.view === "delete" && onMonthPage() && !S.group;
+  do i += step; while (hide && S.items[i]?.done);
+  return S.items[i] ? i : -1;
 }
+function goTo(step) { const i = neighbour(S.lb, step); if (i >= 0) openLightbox(i); }
+function lbArrows(i) {
+  $("#lbPrev").disabled = neighbour(i, -1) < 0;
+  $("#lbNext").disabled = neighbour(i, 1) < 0;
+}
+function lbError(msg) { $("#lbErr").innerHTML = msg; $("#lbErr").hidden = !msg; }
 
 function openVideoLightbox(it, i) {
   $("#lbImg").hidden = true; $("#lbCrop").hidden = true;
@@ -952,7 +1007,7 @@ function openVideoLightbox(it, i) {
   if (v.dataset.kh !== it.kh) {
     stopVideo();
     v.dataset.kh = it.kh; v.poster = `/thumb/${it.kh}`; v.src = `/video/${it.kh}`;
-    $("#vidErr").hidden = true;
+    lbError("");
     v.play().catch(() => {});
   }
   const rows = [["When", it.when + (it.place ? ", " + it.place : "")], ["Length", fmtDur(it.duration)], ["Size", it.size_txt],
@@ -975,11 +1030,12 @@ function openLightbox(i) {
   $("#lightbox").hidden = false;
   lbArrows(i);
   if (it.kind === "video") return openVideoLightbox(it, i);
-  stopVideo(); $("#lbVid").hidden = true; $("#vidErr").hidden = true;
+  stopVideo(); $("#lbVid").hidden = true; lbError("");
   const img = $("#lbImg");
   img.hidden = false;
   $("#lbCrop").hidden = true;
   img.onload = drawCrop;
+  img.onerror = () => { if (S.lb >= 0) lbError("This photo can't be opened. Is the drive it's on still connected?"); };
   img.src = `/preview/${it.kh}`;
   if (img.complete) requestAnimationFrame(drawCrop);
   const view = S.place ? "travel" : S.group ? "group" : S.search ? "search" : S.best ? "print" : S.view;
@@ -1001,9 +1057,9 @@ function openLightbox(i) {
     <button class="btn" data-reveal="${it.kh}">Show file</button>${like}
     ${view === "delete" ? `<button class="btn ${it.done ? "done-on" : ""}" data-done="${it.kh}">${it.done ? doneLabel(it) : "Mark deleted"}</button>` : ""}
     ${decisionSelect(it)}`;
-  const nav = `<p><kbd>←</kbd><kbd>→</kbd> previous / next</p>`, close = `<p>${openKeyHint()} <kbd>Esc</kbd> close</p>`;
+  const nav = `<p><kbd>←</kbd><kbd>→</kbd> previous / next</p>`, close = `<p>${openKeyHint()} <kbd>Z</kbd> undo <kbd>Esc</kbd> close</p>`;
   $(".keys").innerHTML = view === "travel"
-    ? `${nav}<p><kbd>B</kbd> add to or remove from the book</p>${close}`
+    ? `${nav}<p><kbd>B</kbd> add to or remove from the book</p><p>${openKeyHint()} <kbd>Esc</kbd> close</p>`
     : view === "group" || view === "search" ? `${nav}<p><kbd>D</kbd> delete <kbd>L</kbd> keep <kbd>P</kbd> print</p>${close}`
     : `${nav}<p><kbd>D</kbd> delete <kbd>P</kbd> print <kbd>L</kbd> leave alone</p>${view === "delete" ? `<p><kbd>X</kbd> mark deleted</p>` : ""}${close}`;
   $("#lbInfo").innerHTML = `<h2>${esc(it.name)}</h2><div class="muted">${i + 1} of ${S.items.length}</div>${status}
@@ -1012,7 +1068,7 @@ function openLightbox(i) {
     ${cropBarHTML(it)}
     <div class="acts">${actions}</div>`;
 }
-function closeLightbox() { $("#lightbox").hidden = true; S.lb = -1; $("#lbImg").src = ""; $("#lbCrop").hidden = true; stopVideo(); }
+function closeLightbox() { if (S.lb >= 0) S.lbLast = S.lb; $("#lightbox").hidden = true; S.lb = -1; $("#lbImg").removeAttribute("src"); $("#lbCrop").hidden = true; stopVideo(); }
 
 /* ------------------------------------------------------------------ delete helper */
 /* One place to delete what's on the confirmed lists, the right way for where each item lives:
@@ -1050,10 +1106,11 @@ async function refreshHelper(force = false) {
 async function pollHelper() {
   if (S.helperPolling) return;
   S.helperPolling = true;
-  let wasRunning = false;
+  let wasRunning = false, missed = 0;
   while (true) {
     let h;
-    try { h = await refreshHelper(); } catch { await sleep(1500); continue; }
+    try { h = await refreshHelper(); missed = 0; }
+    catch (e) { if (++missed === 3) fail(e); if (!S.helperOpen) break; await sleep(missed < 3 ? 1000 : 3000); continue; }
     const running = h && (h.state === "running" || h.state === "paused");
     if (wasRunning && !running) { await refresh(); toast(h.message || "The delete helper finished.", 6000); }
     wasRunning = running;
@@ -1199,7 +1256,9 @@ function fillSettings() {
   $("#saveNote").textContent = "";
 }
 
+/* Saves, and returns true when another photos folder was chosen. */
 async function saveSettings() {
+  const folderWas = S.state.settings.library_dir;
   const advanced = {};
   $$("[data-adv]").forEach((el) => { if (el.value !== "") advanced[el.dataset.adv] = Number(el.value); });
   await api("/api/settings", {
@@ -1213,13 +1272,14 @@ async function saveSettings() {
   await loadState();
   fillSettings();
   $("#saveNote").textContent = "Saved.";
+  return S.state.settings.library_dir !== folderWas;
 }
 
 /* ------------------------------------------------------------------ events */
 function bind() {
   $("#year").addEventListener("change", async (e) => {
     // Videos and Progress stay open for the new year; the other special pages close.
-    S.year = Number(e.target.value); S.month = null; S.best = false; S.travel = false; S.place = null; S.group = null; S.lastOpened = [];
+    S.year = Number(e.target.value); S.month = null; S.start = false; S.best = false; S.travel = false; S.place = null; S.group = null; S.lastOpened = [];
     S.search = null;
     $("#run").textContent = `Run ${S.year}`;
     await refresh();
@@ -1233,6 +1293,9 @@ function bind() {
     if (!S.state.settings.library_dir) { toast("Choose your photos folder first."); return; }
     startJob("/api/run", { year: "all" });
   });
+  $("#pClose").addEventListener("click", () => { $("#progress").hidden = true; });
+  $("#home").addEventListener("click", () => { closeLightbox(); resetViews(); S.start = true; render(); window.scrollTo(0, 0); });
+  document.addEventListener("input", (e) => { if (e.target.id === "wLib") S.typed = e.target.value; });
   $("#logToggle").addEventListener("click", () => ($("#log").hidden = !$("#log").hidden));
   $("#searchForm").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1244,13 +1307,17 @@ function bind() {
   $("#openProgress").addEventListener("click", async () => {
     try { closeLightbox(); resetViews(); S.progress = true; await loadOverview(); render(); window.scrollTo(0, 0); } catch (e) { fail(e); }
   });
-  $("#lbVid").addEventListener("error", () => { if ($("#lbVid").dataset.kh) $("#vidErr").hidden = false; });
+  $("#lbVid").addEventListener("error", () => { if ($("#lbVid").dataset.kh) lbError("This browser can't play this video. Press <b>Show file</b> to play it in your own video player."); });
+  // A photo or video without a thumbnail: show the plain frame, not a broken-picture icon.
+  document.addEventListener("error", (e) => { if (e.target.matches?.(".shot img, .place img")) e.target.style.visibility = "hidden"; }, true);
   window.addEventListener("resize", () => { if (S.lb >= 0) drawCrop(); });
   $("#openSettings").addEventListener("click", () => { fillSettings(); $("#settings").hidden = false; $("#libDir").focus(); });
-  $("#saveSettings").addEventListener("click", () => saveSettings().catch(fail));
+  $("#saveSettings").addEventListener("click", async () => {
+    try { if (await saveSettings()) await folderChanged(); } catch (e) { fail(e); }
+  });
   $("#applySettings").addEventListener("click", async () => {
     try {
-      await saveSettings();
+      if (await saveSettings()) return void await folderChanged();
       if (!S.year || !S.yearData?.months.some(isSorted)) { toast("Saved. Run a year to use the new settings."); return; }
       $("#settings").hidden = true;
       startJob("/api/reclassify", { year: S.year });
@@ -1265,8 +1332,9 @@ function bind() {
         const dr = t.closest(".drawer");
         if (dr) { if (dr.id === "helper") closeHelper(); else dr.hidden = true; } else closeLightbox();
       }
-      else if (t.id === "lbPrev") { openLightbox(Math.max(S.lb - 1, 0)); }
-      else if (t.id === "lbNext") { openLightbox(Math.min(S.lb + 1, S.items.length - 1)); }
+      else if (t.id === "lbPrev") { goTo(-1); }
+      else if (t.id === "lbNext") { goTo(1); }
+      else if (t.id === "undo") { await undo(); }
       else if (t.id === "runAllYears") { $("#runAll").click(); }
       else if (t.dataset.q) { await quick(t.dataset.kh, t.dataset.q); }
       else if (t.dataset.vq) { await vquick(t.dataset.kh, t.dataset.vq); }
@@ -1356,28 +1424,28 @@ function bind() {
       else if (t.dataset.open) { openLightbox(Number(t.dataset.open)); }
       else if (t.dataset.gp) { await api("/api/open", { kh: t.dataset.gp }); }
       else if (t.dataset.reveal) { await api("/api/reveal", { kh: t.dataset.reveal }); }
-      else if (t.dataset.done) { const it = S.items.find((x) => x.kh === t.dataset.done); await setDone(t.dataset.done, !it.done); if (S.lb >= 0) openLightbox(S.lb); }
+      else if (t.dataset.done) { const it = S.items.find((x) => x.kh === t.dataset.done); await setDone(it.kh, !it.done); if (S.lb >= 0) openLightbox(S.lb); }
       else if (t.dataset.folder) { await folder(t.dataset.folder); }
       else if (t.dataset.browse) { await browse(t.dataset.browse); }
-      else if (t.dataset.year) { S.year = Number(t.dataset.year); $("#year").value = S.year; $("#run").textContent = `Run ${S.year}`; $("#run").disabled = false; renderWelcome(); toast(`Press Run ${S.year} at the top to start.`); }
+      else if (t.dataset.year) { resetViews(); S.year = Number(t.dataset.year); S.month = null; await refresh(); window.scrollTo(0, 0); }
       else if (t.id === "scan") {
         const v = $("#wLib").value.trim();
         if (!v) { toast("Choose your photos folder first."); return; }
         await api("/api/settings", { library_dir: v });
+        S.start = false; S.typed = null; S.state.settings.library_dir = v;
         startJob("/api/scan", {});
       }
-      else if (t.id === "goWelcome") { renderWelcome(); }
+      else if (t.id === "goWelcome") { $("#home").click(); }
       else if (t.id === "openNext") {
-        const next = S.items.filter((x) => !x.done && !S.lastOpened.includes(x.kh)).slice(0, 10).map((x) => x.kh);
+        const next = S.items.filter((x) => x.origin === "google" && !x.done && !S.lastOpened.includes(x.kh)).slice(0, 10).map((x) => x.kh);
         if (!next.length) return;
         await api("/api/open", { khs: next });
         S.lastOpened = next; render();
-        toast(`Opened ${next.length} photos in your browser. Delete them there, then mark them here.`, 5000);
+        toast(`Opened ${plural(next.length, "photo", "photos")} in your browser. Delete ${next.length === 1 ? "it" : "them"} there, then mark ${next.length === 1 ? "it" : "them"} here.`, 5000);
       }
       else if (t.id === "markOpened") {
         for (const kh of S.lastOpened) await api("/api/done", { kh, done: true });
-        S.items.forEach((x) => { if (S.lastOpened.includes(x.kh)) x.done = true; });
-        S.lastOpened = []; await loadYear(); render();
+        S.lastOpened = []; await reload();
       }
     } catch (err) { fail(err); }
   });
@@ -1387,9 +1455,7 @@ function bind() {
     if (sel && sel.value) {
       const kh = sel.dataset.decide, v = sel.value;
       try {
-        const inLb = S.lb >= 0;
-        const stays = await decide(kh, v);
-        if (inLb) openLightbox(stays ? S.lb : Math.min(S.lb, S.items.length - 1));
+        await quick(kh, v);
       } catch (err) { fail(err); }
     }
     if (e.target.id === "hideDone") { S.hideDone = e.target.checked; render(); }
@@ -1406,14 +1472,22 @@ function bind() {
       else { $("#settings").hidden = true; closeHelper(); }
       return;
     }
-    if ($("#lightbox").hidden || e.target.matches("input, select, textarea")) return;
+    if (e.target.matches("input, select, textarea")) return;
+    const arrow = { ArrowRight: 1, ArrowLeft: -1 }[e.key], k = e.key.toLowerCase();
+    if (arrow && e.target.matches("[role=tab]")) {
+      const tabs = $$("[role=tab]", e.target.parentElement);
+      const to = tabs[(tabs.indexOf(e.target) + arrow + tabs.length) % tabs.length];
+      to.focus(); to.click();
+      return;
+    }
+    if (k === "z" && !e.altKey && !e.shiftKey && !e.repeat && S.undo) { e.preventDefault(); undo().catch(fail); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;     // the browser's own shortcuts, like Ctrl+P
+    if (e.repeat && !arrow) return;                     // one press, one photo
     const it = S.items[S.lb];
-    if (!it) return;
-    const k = e.key.toLowerCase();
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") e.preventDefault();   // not the video's own seek
+    if ($("#lightbox").hidden || !it) return;
+    if (arrow) e.preventDefault();   // not the video's own seek
     try {
-      if (e.key === "ArrowRight") openLightbox(Math.min(S.lb + 1, S.items.length - 1));
-      else if (e.key === "ArrowLeft") openLightbox(Math.max(S.lb - 1, 0));
+      if (arrow) goTo(arrow);
       else if (k === "o" || k === "g") await api("/api/open", { kh: it.kh });
       else if (it.kind === "video") {
         const v = $("#lbVid");
@@ -1439,6 +1513,8 @@ function bindOverlays() {
   document.addEventListener("focusin", (e) => { if (panels.every((el) => !el.contains(e.target))) outside = e.target; });
   const mo = new MutationObserver((changes) => {
     $("#scrim").hidden = $("#settings").hidden && $("#helper").hidden;
+    const open = panels.some((el) => !el.hidden);
+    $$(".bar, #progress, .layout").forEach((el) => (el.inert = open));   // Tab stays inside the panel
     for (const { target: el } of changes) {
       if (!el.hidden && !el._open) {
         el._open = true;
@@ -1446,8 +1522,12 @@ function bindOverlays() {
         requestAnimationFrame(() => { if (!el.contains(document.activeElement)) el.querySelector("[data-close]")?.focus(); });
       } else if (el.hidden && el._open) {
         el._open = false;
-        const back = el._opener; el._opener = null;
-        if (back && document.body.contains(back) && panels.every((p) => p.hidden || !p.contains(back))) back.focus({ preventScroll: true });
+        // From the large view: back to the photo you looked at last.
+        const shot = el.id === "lightbox" ? $(`[data-open="${S.lbLast}"]`) : null;
+        const back = shot || el._opener; el._opener = null;
+        if (open) continue;
+        if (back && document.body.contains(back)) { back.focus({ preventScroll: true }); if (shot) shot.scrollIntoView({ block: "nearest" }); }
+        else $("#main").focus({ preventScroll: true });
       }
     }
   });

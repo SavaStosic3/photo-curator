@@ -7,8 +7,11 @@ Photos library are deleted in the Photos app: moving files out of a library woul
 Safety:
   * only photos on a Delete list you confirmed, and only when you press the button
   * only files inside the photos folder that was scanned
-  * to the Recycle Bin / Trash, never deleted outright, so everything can be put back
-  * a photo's other files go with it: its unedited original, Live Photo clip and RAW file
+  * to the Recycle Bin / Trash, never deleted outright, so everything can be put back. Windows has no
+    Recycle Bin on USB sticks, memory cards and network drives: nothing is moved from there
+  * only the file that was looked at: if another photo has taken its place since, it stays
+  * a photo's other files go with it: its unedited original, Live Photo clip and RAW file, unless
+    a photo you keep uses the same file
   * every move is written to "<date> Moved to <Recycle Bin|Trash> log.csv" in the year folder
 """
 from __future__ import annotations
@@ -77,6 +80,59 @@ def _send2trash():
     return send2trash
 
 
+def _recycle_bin(path: str) -> tuple[str | None, int | None]:
+    """(why Windows would delete files on this drive for good or None, the largest file that fits in bytes).
+    Windows does that without asking. macOS and Linux report an error instead."""
+    if not config.IS_WIN:
+        return None, None
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.windll.kernel32
+    mount = ctypes.create_unicode_buffer(1024)
+    if not k.GetVolumePathNameW(ctypes.c_wchar_p(os.path.abspath(path)), mount, wintypes.DWORD(1024)):
+        return None, None
+    kind = k.GetDriveTypeW(mount)
+    if kind == 4:
+        return "it's on a network drive", None
+    if kind == 2:
+        return "it's on a USB stick or memory card", None
+    # Each drive's Recycle Bin can be made smaller or turned off (Recycle Bin > Properties).
+    vol = ctypes.create_unicode_buffer(64)
+    if not k.GetVolumeNameForVolumeMountPointW(mount, vol, wintypes.DWORD(64)):
+        return None, None
+    import winreg
+    guid = vol.value[vol.value.find("{"):vol.value.find("}") + 1]
+    largest = None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion"
+                            rf"\Explorer\BitBucket\Volume\{guid}") as key:
+            if winreg.QueryValueEx(key, "NukeOnDelete")[0] == 1:
+                return f"the Recycle Bin is turned off for drive {mount.value.rstrip(chr(92))}", None
+            largest = int(winreg.QueryValueEx(key, "MaxCapacity")[0]) * 1024 * 1024
+    except (OSError, TypeError, ValueError):
+        pass
+    return None, largest
+
+
+def _files_to_keep() -> set[str]:
+    """Every file that belongs to a photo or video you are not deleting."""
+    out: set[str] = set()
+    tok = db.current_token()
+    for sql in (f"SELECT path, original_path, companions FROM photos WHERE seen=? AND done=0 "
+                f"AND NOT (COALESCE({db.FINAL_SQL}, '')='delete' AND delete_ok=1)",
+                "SELECT path, NULL AS original_path, companions FROM videos WHERE seen=? AND done=0 "
+                "AND NOT (COALESCE(user_decision, '')='delete' AND delete_ok=1)"):
+        for r in db.conn().execute(sql, (tok,)):
+            files = [r["path"], r["original_path"]]
+            if r["companions"]:
+                try:
+                    files += json.loads(r["companions"])
+                except ValueError:
+                    pass
+            out.update(library._norm_path(p) for p in files if p)
+    return out
+
+
 def move_confirmed(year: int, scope, s: dict, job, source: str | None = None) -> dict:
     send = _send2trash()
     root = db.get_meta("scan_root") or s.get("library_dir") or ""
@@ -85,6 +141,13 @@ def move_confirmed(year: int, scope, s: dict, job, source: str | None = None) ->
     rows = ready_rows(year, scope, source)
     if not rows:
         return {"moved": 0, "months": [], "message": "Nothing confirmed is waiting to be moved."}
+    bins = {d: _recycle_bin(d) for d in {os.path.dirname(r["path"]) for r in rows} | {root}}
+    why = next((w for w, _ in bins.values() if w), None)
+    if why:
+        raise RuntimeError(f"Nothing was moved. Windows can't recycle files from {root}: {why}, so they would "
+                           "be deleted for good. Copy the photos to this computer and scan that folder, or delete "
+                           "them yourself with the Delete list.")
+    keep = _files_to_keep()
     log_path = outputs.year_dir(year, s) / f"{datetime.now():%Y-%m-%d} Moved to {config.TRASH_NAME} log.csv"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     new_file = not log_path.exists()
@@ -107,6 +170,22 @@ def move_confirmed(year: int, scope, s: dict, job, source: str | None = None) ->
                 w.writerow([now, config.MONTH_NAMES[r["month"] - 1], r["name"], r["taken"],
                             "Skipped: not inside the photos folder", ""])
                 continue
+            try:
+                size = os.path.getsize(r["path"])
+            except OSError:
+                size = None                 # already gone, handled below
+            largest = bins[os.path.dirname(r["path"])][1]
+            skip = None
+            if size is not None and r["size"] is not None and size != r["size"]:
+                skip = "the file has changed since it was scanned. Run the year again"
+            elif size is not None and largest is not None and size > largest:
+                skip = "it is too big for the Recycle Bin, so Windows would delete it for good"
+            if skip:
+                failed += 1
+                job.log(f"Left {r['name']} alone: {skip}.")
+                w.writerow([now, config.MONTH_NAMES[r["month"] - 1], r["name"], r["taken"], f"Skipped: {skip}", ""])
+                continue
+            files = files[:1] + [p for p in files[1:] if library._norm_path(p) not in keep]
             if not os.path.exists(r["path"]):
                 result, done_files = "already gone", []
             else:

@@ -9,15 +9,15 @@ echo   -------------------
 echo   Installs everything into the .venv folder here. Nothing else on your PC changes.
 echo.
 
-rem ---- find Python 3.10-3.13 -------------------------------------------------
+rem ---- find Python 3.10-3.14 -------------------------------------------------
 set "PY="
-for %%V in (3.12 3.13 3.11 3.10) do (
+for %%V in (3.13 3.12 3.14 3.11 3.10) do (
   if not defined PY (
     py -%%V -c "import sys" >nul 2>nul && set "PY=py -%%V"
   )
 )
 if not defined PY (
-  python -c "import sys; assert (3,10) <= sys.version_info[:2] <= (3,13)" >nul 2>nul && set "PY=python"
+  python -c "import sys; assert (3,10) <= sys.version_info[:2] <= (3,14)" >nul 2>nul && set "PY=python"
 )
 if not defined PY goto :nopython
 echo   Using %PY%
@@ -75,7 +75,8 @@ if errorlevel 1 echo   The download didn't finish. Photo Curator will try again 
 echo.
 choice /c YN /m "  Put a Photo Curator shortcut on your desktop"
 if errorlevel 2 goto :done
-powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\Photo Curator.lnk'); $s.TargetPath='%~dp0start.bat'; $s.WorkingDirectory='%~dp0'; $s.Save()"
+set "PC_DIR=%~dp0"
+powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\Photo Curator.lnk'); $s.TargetPath=$env:PC_DIR+'start.bat'; $s.WorkingDirectory=$env:PC_DIR; $s.Save()"
 
 :done
 echo.
@@ -85,9 +86,9 @@ pause
 exit /b 0
 
 :nopython
-echo   Python 3.10 to 3.13 was not found.
-echo   Install Python 3.12 from https://www.python.org/downloads/windows/
-echo   (tick "Add python.exe to PATH"), or run:  winget install Python.Python.3.12
+echo   Python 3.10 to 3.14 was not found.
+echo   Install Python 3.13 from https://www.python.org/downloads/windows/
+echo   (tick "Add python.exe to PATH"), or run:  winget install Python.Python.3.13
 echo   Then run setup.bat again.
 pause
 exit /b 1

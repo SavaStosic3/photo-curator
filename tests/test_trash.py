@@ -4,6 +4,8 @@ import csv
 import json
 from pathlib import Path
 
+import pytest
+
 from photocurator import config, db, trash
 
 
@@ -102,3 +104,56 @@ def test_source_picks_folder_files_or_icloud_files(tmp_path, monkeypatch):
     s = dict(config.DEFAULT_SETTINGS, output_dir=str(tmp_path / "out"))
     res = trash.move_confirmed(2020, 3, s, Job(), "icloud")
     assert moved == ["IMG_3.HEIC"] and res["moved"] == 1
+
+
+def _setup(tmp_path, monkeypatch) -> tuple[Path, list, dict]:
+    root = tmp_path / "photos"
+    root.mkdir()
+    moved = []
+    monkeypatch.setattr(trash, "_send2trash", lambda: lambda p: (moved.append(Path(p).name), Path(p).unlink()))
+    db.set_meta("scan_token", "t1")
+    db.set_meta("scan_root", str(root))
+    return root, moved, dict(config.DEFAULT_SETTINGS, output_dir=str(tmp_path / "out"))
+
+
+def test_a_file_that_changed_since_the_scan_stays(tmp_path, monkeypatch):
+    root, moved, s = _setup(tmp_path, monkeypatch)
+    add_photo("a", touch(root / "IMG_1.JPG"))
+    db.update("a", size=1)
+    add_photo("b", touch(root / "IMG_2.JPG"))
+    db.update("b", size=999)                       # another photo took this name after the scan
+    job = Job()
+    trash.move_confirmed(2020, None, s, job)
+    assert moved == ["IMG_1.JPG"]
+    assert (root / "IMG_2.JPG").exists() and "changed since" in job.lines[0]
+
+
+def test_files_shared_with_a_photo_you_keep_stay(tmp_path, monkeypatch):
+    root, moved, s = _setup(tmp_path, monkeypatch)
+    clip = touch(root / "IMG_1.MOV")
+    add_photo("a", touch(root / "IMG_1.HEIC"), companions=[clip])
+    add_photo("b", touch(root / "IMG_1.JPG"), companions=[clip], decision=None, ok=0)
+    trash.move_confirmed(2020, None, s, Job())
+    assert moved == ["IMG_1.HEIC"] and clip.exists()
+
+
+@pytest.mark.parametrize("bin_, message", [(("it's on a network drive", None), "Nothing was moved"),
+                                           ((None, 0), "couldn't be moved")])
+def test_nothing_is_deleted_for_good(tmp_path, monkeypatch, bin_, message):
+    """Windows deletes without the Recycle Bin on some drives, and files too big for it."""
+    root, moved, s = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(trash, "_recycle_bin", lambda path: bin_)
+    add_photo("a", touch(root / "IMG_1.JPG"))
+    try:
+        said = trash.move_confirmed(2020, None, s, Job())["message"]
+    except RuntimeError as e:
+        said = str(e)
+    assert message in said
+    assert moved == [] and (root / "IMG_1.JPG").exists()
+    assert db.conn().execute("SELECT done FROM photos").fetchone()["done"] == 0
+
+
+def test_this_computers_recycle_bin_can_be_read(tmp_path):
+    why, largest = trash._recycle_bin(str(tmp_path))
+    assert why is None or isinstance(why, str)
+    assert largest is None or largest > 0

@@ -205,3 +205,112 @@ def test_photos_library_reads_only_originals(tmp_path):
     assert json.loads(photo["companions"]) == [str(lib / "originals" / "A" / "ABCD-1234_3.mov")]
     assert res["videos"] == [] and res["live"] == 1
     assert library.in_apple_library(photo["path"])
+
+
+# ------------------------------------------------------------------ the right link for every photo
+G = "https://photos.google.com/photo/"
+
+
+def takeout(tmp_path, *photos, year=2020) -> Path:
+    """A Takeout folder. photos: (file name, sidecar name or None, title, id). Each photo differs."""
+    d = tmp_path / "Takeout" / "Google Photos" / f"Photos from {year}"
+    ts = int(datetime(year, 5, 5, 5, 5).timestamp())
+    for i, (name, js, title, pid) in enumerate(photos):
+        if name:
+            jpeg(d / name, exif_date=f"{year}:01:02 03:04:{i:02d}")
+        if js:
+            d.mkdir(parents=True, exist_ok=True)
+            sidecar(d / js, title, ts, G + pid)
+    return d
+
+
+def links(tmp_path) -> dict:
+    return {it["name"]: (it["gp_url"] or "").removeprefix(G) for it in library.scan(str(tmp_path))["items"]}
+
+
+def test_numbered_names_keep_their_own_links(tmp_path):
+    """Windows calls its screenshots "Screenshot (12).png": every one is a different photo."""
+    names = [f"Screenshot ({i}).jpg" for i in (1, 2, 12)]
+    takeout(tmp_path, *[(n, f"{n}.supplemental-metadata.json", n, f"id{i}") for i, n in enumerate(names)])
+    assert links(tmp_path) == {n: f"id{i}" for i, n in enumerate(names)}
+
+
+def test_a_photo_never_borrows_another_photos_link(tmp_path):
+    takeout(tmp_path,
+            ("IMG_1234.jpg", "IMG_1234.jpg.json", "IMG_1234.jpg", "original"),
+            ("IMG_1234(1).jpg", None, None, None),                 # its sidecar is in a zip not unzipped here
+            ("IMG_1234_COLLAGE.jpg", None, None, None),
+            ("IMG-1234.jpg", None, None, None))
+    assert links(tmp_path) == {"IMG_1234.jpg": "original", "IMG_1234(1).jpg": "",
+                               "IMG_1234_COLLAGE.jpg": "", "IMG-1234.jpg": ""}
+
+
+def test_names_in_any_script_stay_different(tmp_path):
+    names = ["東京.jpg", "大阪.jpg", "Αθήνα.jpg", "Été 1.jpg"]
+    takeout(tmp_path, *[(n, f"{n}.supplemental-metadata.json", n, f"id{i}") for i, n in enumerate(names)])
+    assert links(tmp_path) == {n: f"id{i}" for i, n in enumerate(names)}
+
+
+def test_names_takeout_changed_or_shortened_still_match(tmp_path):
+    full = "PXL_20240131_235959123.PORTRAIT-01.COVER~2_edited_in_app.jpg"
+    short = full[:47] + ".jpg"
+    takeout(tmp_path,
+            ("Tom _ Jerry.jpg", "Tom _ Jerry.jpg.json", "Tom & Jerry.jpg", "amp"),
+            ("a_b.jpg", "a_b-x.json", "a&b.jpg", "title"),         # only the title says which photo
+            (short, full[:46] + ".json", full, "long"))
+    assert links(tmp_path) == {"Tom _ Jerry.jpg": "amp", "a_b.jpg": "title", short: "long"}
+
+
+def test_edited_copies(tmp_path):
+    d = takeout(tmp_path,
+                ("IMG_1.jpg", "IMG_1.jpg.json", "IMG_1.jpg", "one"),
+                ("IMG_1(1).jpg", "IMG_1.jpg(1).json", "IMG_1.jpg", "two"),
+                ("IMG_1-edited(1).jpg", None, None, None),           # Google's edit of the second one
+                ("beach.jpg", "beach.jpg.json", "beach.jpg", "beach"),
+                ("beach-edited.jpg", "beach-edited.jpg.json", "beach-edited.jpg", "its own photo"),
+                ("IMG_9-edited.jpg", None, None, None))
+    blob(d / "IMG_9.HEIC", b"heic")                                 # an edit saved as another file type
+    sidecar(d / "IMG_9.HEIC.json", "IMG_9.HEIC", 1588655100, G + "nine")
+    assert links(tmp_path) == {"IMG_1.jpg": "one", "IMG_1-edited(1).jpg": "two", "beach.jpg": "beach",
+                               "beach-edited.jpg": "its own photo", "IMG_9-edited.jpg": "nine"}
+
+
+def test_only_google_photos_links_are_used(tmp_path):
+    d = takeout(tmp_path, ("a.jpg", None, None, None))
+    sidecar(d / "a.jpg.json", "a.jpg", 1588655100, "file:///C:/bad.exe?https://photos.google.com/")
+    (it,) = library.scan(str(tmp_path))["items"]
+    assert it["gp_url"] is None and it["source"] == "google"
+
+
+def test_dates_before_1970(tmp_path):
+    d = takeout(tmp_path, ("scan.jpg", None, None, None))
+    sidecar(d / "scan.jpg.json", "scan.jpg", -473000000, G + "old")     # early 1955
+    (it,) = library.scan(str(tmp_path))["items"]
+    assert it["year"] == 1955 and it["date_source"] == "google"
+
+
+# ------------------------------------------------------------------ clips, RAW files, equal names
+def test_a_long_video_with_a_photos_name_is_its_own_video(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "LIVE_CLIP_MAX_BYTES", 1000)
+    jpeg(tmp_path / "IMG_0001.JPG")
+    blob(tmp_path / "IMG_0001.MOV", b"\0" * 5000)
+    res = library.scan(str(tmp_path))
+    assert res["items"][0]["companions"] is None
+    assert [v["name"] for v in res["videos"]] == ["IMG_0001.MOV"]
+
+
+def test_pixel_motion_photo_clips(tmp_path):
+    jpeg(tmp_path / "PXL_20240131_235959123.MP.jpg")
+    blob(tmp_path / "PXL_20240131_235959123.MP")
+    res = library.scan(str(tmp_path))
+    assert res["live"] == 1 and res["videos"] == []
+    assert json.loads(res["items"][0]["companions"]) == [str(tmp_path / "PXL_20240131_235959123.MP")]
+
+
+def test_same_name_and_size_but_a_different_photo(tmp_path, monkeypatch):
+    """Uncompressed RAW files are all the same size, and cameras start again at DSC_0001."""
+    monkeypatch.setattr(library, "raw_supported", lambda: True)
+    blob(tmp_path / "card 1" / "DSC_0001.ARW", b"\1" * 200_000)
+    blob(tmp_path / "card 2" / "DSC_0001.ARW", b"\2" * 200_000)
+    blob(tmp_path / "copy of card 2" / "DSC_0001.ARW", b"\2" * 200_000)
+    assert len(library.scan(str(tmp_path))["items"]) == 2

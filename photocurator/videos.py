@@ -18,22 +18,30 @@ SCAN_FIELDS = ["path", "name", "ext", "size", "mtime", "taken", "year", "month",
                "date_source", "gp_url", "lat", "lon", "source"]
 
 
-def upsert(items: list[dict], token: str) -> None:
-    """Insert or refresh scanned videos. Length and still frame are kept when the file is unchanged."""
+def upsert(items: list[dict], token: str, same_folder: bool = False) -> None:
+    """Insert or refresh scanned videos. Length and still frame are kept when the file is unchanged.
+    same_folder: see db.upsert_scan."""
     c = db.conn()
-    existing = {r["key"]: r["size"] for r in c.execute("SELECT key, size FROM videos")}
-    new, upd = [], []
+    old_token = db.current_token()
+    existing = {r["key"]: r for r in c.execute("SELECT key, size, done, trash_result FROM videos")}
+    new, upd, back = [], [], []
     for it in items:
         vals = [it.get(f) for f in SCAN_FIELDS]
-        if it["key"] not in existing:
+        old = existing.get(it["key"])
+        if old is None:
             new.append([it["key"], db.key_hash(it["key"])] + vals + [token])
-        else:
-            upd.append(vals + [token, 1 if existing[it["key"]] != it.get("size") else 0, it["key"]])
+            continue
+        upd.append(vals + [token, 1 if old["size"] != it.get("size") else 0, it["key"]])
+        if db.put_back(old, it):
+            back.append((it["key"],))
     cols = ["key", "kh"] + SCAN_FIELDS + ["seen"]
     c.executemany(f"INSERT INTO videos({','.join(cols)}) VALUES({','.join('?' * len(cols))})", new)
     sets = ",".join(f"{f}=?" for f in SCAN_FIELDS)
     c.executemany(f"UPDATE videos SET {sets}, seen=?, probed=CASE WHEN ?=1 THEN 0 ELSE probed END "
                   "WHERE key=?", upd)
+    c.executemany(f"UPDATE videos SET {db.PUT_BACK_SQL} WHERE key=?", back)
+    if same_folder:
+        c.execute("UPDATE videos SET seen=? WHERE seen=? AND done=1", (token, old_token))
     c.commit()
 
 
@@ -112,15 +120,14 @@ def probe_year(job, year: int) -> int:
         for key, fields in ex.map(_probe_one, rows):
             sets = ",".join(f"{k}=?" for k in fields)
             c.execute(f"UPDATE videos SET {sets} WHERE key=?", list(fields.values()) + [key])
+            c.commit()      # at once: an open write would make your clicks in the app wait
             done += 1
             if done % 10 == 0 or done == len(rows):
-                c.commit()
                 rate = done / max(0.001, time.time() - t0)
                 job.set(done=done, eta_s=int((len(rows) - done) / rate) if rate else None,
                         message=f"Videos: {done} of {len(rows)}")
             if job.cancelled():
                 break
-    c.commit()
     _add_places(year)
     return done
 
@@ -176,7 +183,7 @@ def confirm(year: int, on: bool) -> int:
 
 
 def set_done(key: str, done: bool) -> None:
-    db.conn().execute("UPDATE videos SET done=? WHERE key=?", (1 if done else 0, key))
+    db.conn().execute("UPDATE videos SET done=?, trash_result=NULL WHERE key=?", (1 if done else 0, key))
     db.conn().commit()
 
 

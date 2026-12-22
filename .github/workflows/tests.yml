@@ -2,21 +2,42 @@ name: tests
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10", "3.12", "3.13"]
+        python: ["3.10", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      # The scanner and the Trash step need no AI model, so the tests skip PyTorch.
-      - run: pip install pillow pillow-heif numpy opencv-python-headless flask send2trash pytest
+      # The tests need no AI model, so they skip PyTorch. Playwright drives the Chrome that is
+      # already on the test computers.
+      - run: pip install pillow pillow-heif numpy opencv-python-headless flask send2trash playwright pytest
       - run: python -m pytest -q tests
+
+  scripts:
+    name: setup scripts and web page
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash -n setup.command && bash -n start.command
+      - run: test -x setup.command && test -x start.command
+      - run: node --check photocurator/web/app.js

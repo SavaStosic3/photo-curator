@@ -6,6 +6,7 @@ Runs on an NVIDIA GPU (CUDA), an Apple Silicon GPU (MPS), or the CPU.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import urllib.request
 
@@ -18,8 +19,10 @@ SETUP_SCRIPT = "setup.bat" if config.IS_WIN else "setup.command"
 MODEL_NAME = "ViT-L-14"
 PRETRAINED = "openai"
 AES_FILE = "aesthetic_l14.pth"
+# One fixed version of the file, checked after the download.
 AES_URL = ("https://raw.githubusercontent.com/christophschuhmann/improved-aesthetic-predictor/"
-           "main/sac%2Blogos%2Bava1-l14-linearMSE.pth")
+           "61f2f07a2b16be5ffb40a10ba5adae4a74c9d0d9/sac%2Blogos%2Bava1-l14-linearMSE.pth")
+AES_SHA256 = "21dd590f3ccdc646f0d53120778b296013b096a035a2718c9cb0d511bff0f1e0"
 
 CATEGORIES: dict[str, list[str]] = {
     # --- things you usually don't keep -------------------------------------------------
@@ -187,7 +190,12 @@ def _aesthetic_weights() -> str:
     if not p.exists():
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = str(p) + ".part"
-        urllib.request.urlretrieve(AES_URL, tmp)
+        with urllib.request.urlopen(AES_URL, timeout=60) as r:
+            data = r.read()
+        if hashlib.sha256(data).hexdigest() != AES_SHA256:
+            raise RuntimeError("The aesthetic model didn't download correctly. Try again.")
+        with open(tmp, "wb") as f:
+            f.write(data)
         os.replace(tmp, p)
     return str(p)
 
@@ -226,7 +234,7 @@ class Brain:
         self.onehot = onehot                            # (P, C)
         self.scale = float(model.logit_scale.exp().item())
         mlp = _aesthetic_mlp(torch)
-        sd = torch.load(_aesthetic_weights(), map_location="cpu")
+        sd = torch.load(_aesthetic_weights(), map_location="cpu", weights_only=True)
         mlp.load_state_dict({k.removeprefix("layers."): v for k, v in sd.items()})
         self.mlp = mlp.to(self.device).eval()
         if self.device == "cpu":

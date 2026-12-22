@@ -16,7 +16,7 @@
 </svg>
 
 <header class="bar">
-  <div class="brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="6" width="26" height="20" rx="3"/><path d="M7 22l6-7 5 5 3-3 4 5"/><circle cx="22" cy="12" r="2.2"/></svg>Photo Curator</div>
+  <button id="home" class="brand" title="Start page: photos folder and years"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="6" width="26" height="20" rx="3"/><path d="M7 22l6-7 5 5 3-3 4 5"/><circle cx="22" cy="12" r="2.2"/></svg>Photo Curator</button>
   <div class="bar-mid">
     <label class="yearpick">Year
       <select id="year"></select>
@@ -38,7 +38,7 @@
 <section id="progress" class="progress" hidden>
   <div class="track"><div id="pfill" class="fill"></div></div>
   <div class="pline"><span id="ptext"></span><span id="peta" class="eta"></span>
-    <button id="logToggle" class="link">Log</button></div>
+    <button id="logToggle" class="link">Log</button><button id="pClose" class="link" hidden>Dismiss</button></div>
   <pre id="log" class="log" hidden></pre>
 </section>
 
@@ -50,7 +50,7 @@
 <div id="scrim" class="scrim" hidden></div>
 
 <!-- Settings drawer -->
-<aside id="settings" class="drawer" hidden role="dialog" aria-label="Settings">
+<aside id="settings" class="drawer" hidden role="dialog" aria-modal="true" aria-label="Settings">
   <div class="drawer-head"><h2>Settings</h2><button class="btn ghost" data-close>Close</button></div>
   <div class="drawer-body">
     <h3>Folders</h3>
@@ -96,7 +96,7 @@
 </aside>
 
 <!-- Delete helper -->
-<aside id="helper" class="drawer" hidden role="dialog" aria-label="Delete helper">
+<aside id="helper" class="drawer" hidden role="dialog" aria-modal="true" aria-label="Delete helper">
   <div class="drawer-head"><h2>Delete helper</h2><button class="btn ghost" data-close>Close</button></div>
   <div class="drawer-body" id="helperBody"></div>
 </aside>
@@ -109,15 +109,10 @@
     <img id="lbImg" alt="">
     <div id="lbCrop" class="cropwrap" hidden><div class="crop"></div></div>
     <video id="lbVid" controls playsinline preload="metadata" hidden></video>
-    <p id="vidErr" class="viderr" hidden>This browser can't play this video. Press <b>Show file</b> to play it in your own video player.</p></div>
+    <p id="lbErr" class="lberr" role="alert" hidden></p></div>
   <div class="lb-side">
     <div id="lbInfo"></div>
-    <div class="keys">
-      <p><kbd>←</kbd><kbd>→</kbd> previous / next</p>
-      <p><kbd>D</kbd> delete <kbd>P</kbd> print <kbd>L</kbd> leave alone</p>
-      <p><kbd>X</kbd> mark deleted <kbd>O</kbd> open</p>
-      <p><kbd>Esc</kbd> close</p>
-    </div>
+    <div class="keys"></div>
   </div>
   <button class="lb-close btn ghost" data-close>Close</button>
 </div>

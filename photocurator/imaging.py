@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import threading
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -102,23 +103,37 @@ def exif_info(exif) -> dict:
     return info
 
 
+def _is_jpeg(im: Image.Image) -> bool:
+    """MPO is a JPEG with extra pictures inside: what many phones save (HDR and depth photos)."""
+    return im.format in ("JPEG", "MPO")
+
+
+def _to_rgb(img: Image.Image) -> Image.Image:
+    """Any kind of picture as plain RGB, see-through parts on white."""
+    if img.mode == "RGB":
+        return img
+    if img.mode[0] in "IF":
+        # 16-bit scans: scale the values that are used to 0-255 (convert() would turn them all white).
+        lo, hi = img.convert("F").getextrema()
+        k = 255.0 / (hi - lo) if hi > lo else 0
+        return img.convert("F").point(lambda v: v * k - lo * k).convert("L").convert("RGB")
+    if img.mode in ("RGBA", "LA", "PA", "P"):
+        img = img.convert("RGBA")
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        bg.paste(img, mask=img.split()[-1])
+        return bg
+    return img.convert("RGB")
+
+
 def load_for_analysis(path: str, long_side: int = 1024):
     """Returns (RGB image no larger than long_side, full width, full height, exif info)."""
     with open_image(path) as im:
         info = exif_info(im.getexif())
         w0, h0 = im.info.get("full_size") or im.size
-        if im.format == "JPEG":
+        if _is_jpeg(im):
             # Let the JPEG decoder skip detail we don't need (much faster).
             im.draft("RGB", (long_side * 2, long_side * 2))
-        img = ImageOps.exif_transpose(im)
-        if img.mode not in ("RGB",):
-            if img.mode in ("RGBA", "LA", "P"):
-                img = img.convert("RGBA")
-                bg = Image.new("RGB", img.size, (255, 255, 255))
-                bg.paste(img, mask=img.split()[-1])
-                img = bg
-            else:
-                img = img.convert("RGB")
+        img = _to_rgb(ImageOps.exif_transpose(im))
         img.thumbnail((long_side, long_side), Image.LANCZOS)
         img.load()
     if info["orientation"] in (5, 6, 7, 8):
@@ -144,7 +159,9 @@ def ensure_preview(path: str, kh: str, size: int = 1600) -> Path:
     p = preview_path(kh)
     if not p.exists():
         img, _, _, _ = load_for_analysis(path, long_side=size)
-        img.save(p, "JPEG", quality=88)
+        tmp = p.with_suffix(f".{threading.get_ident()}.tmp")    # two requests can want it at once
+        img.save(tmp, "JPEG", quality=88)
+        os.replace(tmp, p)
     return p
 
 
@@ -154,13 +171,11 @@ def make_print_copy(src: str, dest: Path) -> None:
     with open_image(src, full=True) as im:
         exif = im.getexif()
         orient = int(exif.get(274) or 1)
-        if im.format == "JPEG" and orient == 1:
+        if _is_jpeg(im) and orient == 1:
             shutil.copy2(src, dest)
             return
         icc = im.info.get("icc_profile")
-        img = ImageOps.exif_transpose(im)
-        if img.mode != "RGB":
-            img = img.convert("RGB")
+        img = _to_rgb(ImageOps.exif_transpose(im))
         exif[274] = 1
         kw = {"quality": 95, "subsampling": 0}
         if icc:

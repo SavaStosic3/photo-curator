@@ -42,24 +42,25 @@ class Job:
         return self.thread is not None and self.thread.is_alive()
 
     def start(self, name: str, fn, *args) -> bool:
-        if self.busy():
-            return False
-        self.cancel_flag = False
-        with self.lock:
-            self.p.update(state="running", task=name, message="", done=0, total=0, eta_s=None,
-                          month=None, error=None)
-
         def wrap():
             try:
                 fn(self, *args)
                 self.set(state="cancelled" if self.cancel_flag else "done")
             except Exception as e:  # noqa: BLE001
-                self.log("Error: " + "".join(traceback.format_exception_only(type(e), e)).strip())
-                traceback.print_exc()
+                # Our own messages are RuntimeErrors in plain words; anything else keeps its type.
+                plain = str(e) if type(e) is RuntimeError else ""
+                self.log("Error: " + (plain or "".join(traceback.format_exception_only(type(e), e)).strip()))
                 self.set(state="error", error=str(e))
+                traceback.print_exc()
 
-        self.thread = threading.Thread(target=wrap, daemon=True)
-        self.thread.start()
+        with self.lock:      # two quick clicks must not start two tasks
+            if self.busy():
+                return False
+            self.cancel_flag = False
+            self.p.update(state="running", task=name, message="", done=0, total=0, eta_s=None,
+                          month=None, error=None)
+            self.thread = threading.Thread(target=wrap, daemon=True)
+            self.thread.start()
         return True
 
     def cancelled(self) -> bool:
@@ -97,8 +98,10 @@ def brain(job: Job):
 def do_scan(job: Job, s: dict | None = None) -> dict:
     s = s or config.load_settings()
     root = s.get("library_dir") or ""
-    if not root or not os.path.isdir(root):
+    if not root:
         raise RuntimeError("Choose the folder that holds your photos first (Settings, or the start page).")
+    if not os.path.isdir(root):
+        raise RuntimeError(f"The folder {root} can't be found. Check the path, or connect the drive it's on.")
     job.set(task="Scanning library")
     job.log(f"Scanning {root}")
 
@@ -109,9 +112,14 @@ def do_scan(job: Job, s: dict | None = None) -> dict:
                        skip=[s.get("output_dir") or "", str(config.DATA_DIR)])
     if job.cancelled():
         return res
+    if not res["items"] and not res["videos"]:
+        raise RuntimeError(f"No photos or videos were found in {root}. Choose the folder that holds them "
+                           "(unzip a Google Takeout first).")
     tok = library.new_token()
-    db.upsert_scan(res["items"], tok)
-    videos.upsert(res["videos"], tok)
+    before = db.get_meta("scan_root")
+    same = bool(before) and library.same_path(before, root)
+    db.upsert_scan(res["items"], tok, same)
+    videos.upsert(res["videos"], tok, same)
     db.set_meta("scan_token", tok)
     db.set_meta("videos_scanned", tok)
     db.set_meta("scan_root", root)
@@ -133,6 +141,8 @@ def do_scan(job: Job, s: dict | None = None) -> dict:
     if res["raw_skipped"]:
         job.log(f"Skipped {config.plural(res['raw_skipped'], 'RAW file')} without a JPEG twin: install rawpy "
                 f"(run {ai.SETUP_SCRIPT} again) to include them.")
+    if res["unreadable"]:
+        job.log(f"Skipped {config.plural(res['unreadable'], 'file')} that couldn't be opened.")
     return res
 
 
@@ -146,6 +156,7 @@ def _prepare_one(row, preprocess):
         img, w, h, info = imaging.load_for_analysis(row["path"])
         m = metrics.image_metrics(img)
         imaging.save_thumb(img, row["kh"])
+        imaging.preview_path(row["kh"]).unlink(missing_ok=True)     # made from an older version
         tensor = preprocess(img)
         m.update(width=w, height=h, make=info["make"], model=info["model"],
                  screenshot_hint=int(metrics.screenshot_hint(row["name"], row["ext"], w, h, info)))
@@ -200,6 +211,9 @@ def analyze_month(job: Job, year: int, month: int, br, s: dict, counters: dict) 
             if nxt is not None:
                 inflight.append(ex.submit(_prepare_one, nxt, br.preprocess))
             if err:
+                if not os.path.isdir(s.get("library_dir") or ""):
+                    raise RuntimeError("The photos folder isn't available any more. Is the drive still "
+                                       "connected? What was done so far is saved.")
                 db.update(row["key"], analyzed=config.ANALYSIS_VERSION, error=err[:300])
                 job.log(f"Skipped {row['name']}: {err[:120]}")
             else:
@@ -247,7 +261,8 @@ def do_run_year(job: Job, year: int, rescan: bool = True) -> None:
             return
     months = db.months_for_year(year)
     if not months:
-        raise RuntimeError(f"No photos dated {year} were found in the library folder.")
+        raise RuntimeError(f"No photos dated {year} were found in the photos folder.")
+    db.skip_deleted(year)
     br = brain(job)
     total = sum(len(db.rows_to_analyze(year, m)) for m in months)
     counters = {"done": 0, "total": total, "t0": time.time()}
@@ -273,7 +288,7 @@ def do_run_year(job: Job, year: int, rescan: bool = True) -> None:
         job.log(f"Travel: {config.plural(t['photos'], 'photo')} in {config.plural(t['places'], 'place folder')}.")
     outputs.write_year(year, s)
     videos.probe_year(job, year)
-    job.log(f"{year} done.")
+    job.log("Stopped. Run again to read the rest of the videos." if job.cancelled() else f"{year} done.")
 
 
 def do_videos(job: Job, year: int) -> None:
@@ -290,8 +305,13 @@ def do_videos(job: Job, year: int) -> None:
 def do_run_all(job: Job) -> None:
     """Every year in the library, oldest first. Scans once."""
     do_scan(job)
+    if job.cancelled():
+        return
     years = sorted(y["year"] for y in db.year_counts())
-    job.log(f"Running all {len(years)} years: {years[0]}–{years[-1]}." if years else "No photos found.")
+    if not years:
+        raise RuntimeError("No photos were found in the photos folder.")
+    job.set(task="Analysing all years", done=0, total=0)
+    job.log(f"Running {config.plural(len(years), 'year')}, oldest first.")
     for y in years:
         if job.cancelled():
             job.log("Stopped. Finished years and months are saved; run again to continue.")

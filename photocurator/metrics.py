@@ -11,7 +11,7 @@ cv2.setNumThreads(1)
 
 _SCREENSHOT_NAME = re.compile(
     r"screenshot|screen[ _-]?shot|screen[ _-]?capture|capture d.?[ée]cran|bildschirmfoto|"
-    r"schermata|captura de pantalla|scrnshot|snip", re.I)
+    r"schermata|captura de pantalla|scrnshot|(?<![a-z])snip(?:ping|aste)?(?![a-z])", re.I)
 
 
 def image_metrics(img) -> dict:
@@ -68,7 +68,7 @@ def print_sizes(w: int, h: int) -> dict:
 
     sharp = wall = None
     nocrop = []
-    for s, l in PRINT_SIZES:
+    for s, l in sorted(PRINT_SIZES, key=lambda t: t[0] * t[1]):
         d = dpi(s, l)
         if d >= 300:
             sharp = (s, l)

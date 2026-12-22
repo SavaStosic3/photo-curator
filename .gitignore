@@ -16,3 +16,6 @@ __pycache__/
 ._*
 Thumbs.db
 desktop.ini
+# Demo photos and data (see CONTRIBUTING.md)
+demo-photos/
+demo-data/
